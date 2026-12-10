@@ -19,7 +19,7 @@ export class WorkspaceTouchSensor extends TouchSensor {
 export function WorkspaceSortProvider({onReorder, onDragging, onFinish, children}: {
   onReorder: (id: string, target: string) => void; onDragging: (value: boolean) => void; onFinish: () => void; children: ReactNode;
 }) {
-  const sensors = useSensors(useSensor(WorkspaceMouseSensor, {activationConstraint: {distance: 5}}), useSensor(WorkspaceTouchSensor, {activationConstraint: {delay: 250, tolerance: 8}}));
+  const sensors = useSensors(useSensor(WorkspaceMouseSensor, {activationConstraint: {distance: 5}}), useSensor(WorkspaceTouchSensor, {activationConstraint: {delay: 500, tolerance: 8}}));
   const dragging = useRef(false);
   useEffect(() => {
     // dnd-kit listens for Escape on document and cleans up the active sensor.

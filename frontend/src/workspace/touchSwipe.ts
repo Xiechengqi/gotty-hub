@@ -1,7 +1,7 @@
 import {SWIPE_DISTANCE, type SwipeDirection} from './swipe';
 
 const INTENT_DISTANCE = 12;
-const HOLD_MS = 250; // Match the tab sorter's long-press delay.
+const HOLD_MS = 250; // A stationary press belongs to terminal selection or native behavior.
 type Point = {x: number; y: number; at: number; context: string; eligible: boolean};
 type Decision = {consume: boolean; direction?: SwipeDirection};
 

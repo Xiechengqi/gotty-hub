@@ -22,7 +22,6 @@ export function bindTabSwipe(root: HTMLElement, snapshot: () => SwipeState, sele
   const pointers = new Set<number>();
   let composing = false, dragging = false, pinching = false;
   let touchId: number | undefined, touchTarget: Element | null = null;
-  let touchPointer: number | undefined, touchClaimed = false;
   let touchBlockedAtStart = false;
   let previous: SwipeState | undefined, revision = 0;
   const context = (state: SwipeState) => {
@@ -34,11 +33,11 @@ export function bindTabSwipe(root: HTMLElement, snapshot: () => SwipeState, sele
   const blocked = () => composing || dragging || pinching
     || !!document.querySelector('[role=dialog], [role=alertdialog], [role=listbox]')
     || !!root.querySelector('[data-dragging=true], .terminal-drop-overlay');
-  const area = (target: Element | null) => {
-    const tabs = target?.closest('.session-tabs-scroll');
+  const terminalArea = (target: Element | null) => {
     const host = target?.closest('.xterm-host, .terminal-output, .terminal-empty');
-    return !!tabs || !!host?.closest('.terminal-slot:not([hidden])') && !hasHorizontalOverflow(target!, host!);
+    return !!host?.closest('.terminal-slot:not([hidden])') && !hasHorizontalOverflow(target!, host!);
   };
+  const area = (target: Element | null) => !!target?.closest('.session-tabs-scroll') || terminalArea(target);
   const navigate = (state: SwipeState, direction: -1 | 1) => {
     const id = adjacentSwipeTarget(state.workspace, direction, state.expandedSplits);
     if (id) select(id);
@@ -63,18 +62,17 @@ export function bindTabSwipe(root: HTMLElement, snapshot: () => SwipeState, sele
   };
   const touchPoint = (point: Touch, state: SwipeState, event: TouchEvent) => ({
     x: point.clientX, y: point.clientY, at: performance.now(), context: context(state),
-    eligible: state.enabled && !touchBlockedAtStart && !blocked() && !event.defaultPrevented && area(touchTarget)
+    eligible: state.enabled && !touchBlockedAtStart && !blocked() && !event.defaultPrevented && terminalArea(touchTarget)
       && !event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey
       && !document.getSelection()?.toString() && !touchTarget?.closest('.terminal-slot')?.querySelector('.xterm-selection div'),
   });
-  const resetTouch = () => {touch.reset(); touchId = touchPointer = undefined; touchTarget = null; touchClaimed = false;};
+  const resetTouch = () => {touch.reset(); touchId = undefined; touchTarget = null;};
   const touchStart = (event: TouchEvent) => {
     gesture.cancel();
     if (event.touches.length !== 1) {resetTouch(); return;}
-    touchClaimed = false;
     touchTarget = event.target instanceof Element ? event.target : null;
     if (touchTarget?.closest('button, input, textarea, select, a, [contenteditable=true]')
-      && !touchTarget.closest('.tab-trigger, .xterm-helper-textarea')) {resetTouch(); return;}
+      && !touchTarget.closest('.xterm-helper-textarea')) {resetTouch(); return;}
     const point = event.touches[0]; touchId = point.identifier;
     touch.start(touchPoint(point, snapshot(), event));
   };
@@ -87,18 +85,8 @@ export function bindTabSwipe(root: HTMLElement, snapshot: () => SwipeState, sele
     const decision = touch.move(touchPoint(point, snapshot(), event), event.cancelable);
     if (!decision.consume) return;
     if (event.cancelable) event.preventDefault();
-    if (!touchClaimed) {
-      touchClaimed = true;
-      // Cancel React Aria's pending press just as native touch scrolling does.
-      // Otherwise its delayed synthetic click can open a menu after a swipe
-      // that ends inside the original (wide) tab.
-      if (touchPointer !== undefined) touchTarget?.dispatchEvent(new PointerEvent('pointercancel', {
-        bubbles: true, pointerType: 'touch', pointerId: touchPointer,
-      }));
-    }
-    // Let dnd-kit's pending long-press sensor see the movement and abort at its
-    // 8px tolerance. Terminal handlers must never receive claimed motion.
-    if (!touchTarget?.closest('.session-tabs-scroll')) event.stopPropagation();
+    // Terminal handlers must never receive claimed motion.
+    event.stopPropagation();
   };
   const touchEnd = (event: TouchEvent) => {
     const point = Array.from(event.changedTouches).find(value => value.identifier === touchId);
@@ -108,7 +96,7 @@ export function bindTabSwipe(root: HTMLElement, snapshot: () => SwipeState, sele
     resetTouch();
     if (!decision.consume) return;
     if (event.cancelable) event.preventDefault();
-    event.stopPropagation(); // Suppress compatibility clicks/menu activation.
+    event.stopPropagation(); // Suppress compatibility clicks and terminal mouse input.
     if (decision.direction) navigate(state, decision.direction);
   };
   const cancel = () => {gesture.cancel(); touch.cancel();};
@@ -117,8 +105,7 @@ export function bindTabSwipe(root: HTMLElement, snapshot: () => SwipeState, sele
     if (event.pointerType === 'touch') touchBlockedAtStart = blocked();
     if (!(event.target instanceof Node) || !root.contains(event.target)) {cancel(); return;}
     pointers.add(event.pointerId); gesture.cancel();
-    if (event.pointerType === 'touch') touchPointer = event.pointerId;
-    else touch.cancel();
+    if (event.pointerType !== 'touch') touch.cancel();
   };
   const pointerUp = (event: PointerEvent) => {pointers.delete(event.pointerId);};
   const compositionStart = () => {composing = true; cancel();};

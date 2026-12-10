@@ -25,25 +25,42 @@ module.exports = async function touchSwipeRegression({page: desktop, context, br
       for (let step = 1; step <= 5; step++) {await move(x + dx * step / 5, y + dy * step / 5); await sleep(16);}
       await end();
     }
+    async function noisyTap(id, dx, dy, hold = 40) {
+      const bounds = await tab(id).boundingBox();
+      const x = bounds.x + bounds.width / 2, y = bounds.y + bounds.height / 2;
+      await start(x, y); await sleep(16);
+      await move(x + dx / 2, y + dy / 2); await sleep(16);
+      await move(x + dx, y + dy); await sleep(hold);
+      await end();
+    }
     await select(ids[0]);
-    await swipe(240, 16, -150); await wait(async () => await active() === ids[1], 'single-finger next tab');
-    await swipe(240, 16, -150); await wait(async () => await active() === ids[2], 'immediate next touch');
-    await swipe(70, 16, 150); await wait(async () => await active() === ids[1], 'single-finger previous tab');
-    await sleep(120); assert.equal(await page.locator('.tab-actions-menu').count(), 0, 'swipe triggered a menu');
-    assert.deepEqual(await order(), ids, 'swipe reordered tabs');
-    // Selection by tap and the touch menu still work after canceled presses.
-    await tab(ids[2]).tap(); await wait(async () => await active() === ids[2], 'tap after swiping');
+    const strip = page.locator('.session-tabs-scroll');
+    await wait(() => strip.evaluate(node => node.scrollWidth > node.clientWidth + 2), 'mobile tab strip overflow');
+    const targetSize = await tab(ids[1]).boundingBox();
+    assert(targetSize.width >= 64 && targetSize.height >= 44, `touch target too small: ${JSON.stringify(targetSize)}`);
+    // Touching the tab row horizontally belongs to native strip scrolling. It
+    // must never become tab navigation or suppress the eventual tap path.
+    await swipe(240, 22, -150); await sleep(120);
+    assert.equal(await active(), ids[0], 'tab strip swipe switched terminal');
+    await wait(() => strip.evaluate(node => node.scrollLeft > 0), 'tab strip native horizontal scrolling');
+    assert.deepEqual(await order(), ids, 'tab strip swipe reordered tabs');
+    await swipe(240, 22, 150); await sleep(120);
+    assert.equal(await active(), ids[0], 'reverse tab strip swipe switched terminal');
+    // Forgiving tap recovery covers realistic finger jitter and a slower tap
+    // that still finishes well before the long-press sorting delay.
+    await noisyTap(ids[1], -16, 6); await wait(async () => await active() === ids[1], 'jittered tap switches');
+    await noisyTap(ids[2], 15, -7, 300); await wait(async () => await active() === ids[2], 'slow tap switches');
     await tab(ids[2]).tap(); await page.locator('.tab-actions-menu').waitFor();
-    await swipe(240, 16, -150); assert.equal(await active(), ids[2], 'menu did not block swipe');
     await page.keyboard.press('Escape'); await page.locator('.tab-actions-menu').waitFor({state: 'hidden'});
     // A held finger continues to start sorting, not tab navigation.
     const from = await tab(ids[0]).boundingBox(), to = await tab(ids[3]).boundingBox();
-    await start(from.x + from.width / 2, 16); await sleep(300);
+    await start(from.x + from.width / 2, from.y + from.height / 2); await sleep(560);
     await wait(async () => await page.locator('[data-dragging=true]').count() === 1, 'touch long-press sorting');
-    await move(to.x + to.width / 2, 16); await end();
+    await move(to.x + to.width / 2, to.y + to.height / 2); await end();
     await wait(async () => (await order())[0] !== ids[0], 'touch reorder completed');
     await sleep(250); // Let the sort animation and its completed press settle.
-    report('touchTabNavigation', {defaultEnabled: true, repeat: true, reverse: true, noMenuAfterSwipe: true, tap: true, menu: true, longPressSorting: true});
+    report('touchTabNavigation', {defaultEnabled: true, tapTarget: true, stripScrolls: true, stripDoesNotNavigate: true,
+      jitteredTap: true, slowTap: true, menu: true, longPressSorting: true});
 
     await select(ids[2]);
     await wait(() => host().evaluate(node => node.scrollWidth > node.clientWidth + 2), 'mobile content overflow');
@@ -59,14 +76,18 @@ module.exports = async function touchSwipeRegression({page: desktop, context, br
     await swipe(400, 220, -160); await wait(async () => await active() === ordered[index + 1], 'touch terminal-area next');
     await swipe(200, 220, 160); await wait(async () => await active() === ids[2], 'touch terminal-area back');
     await swipe(400, 350, 0, -140); assert.equal(await active(), ids[2], 'vertical scroll switched terminal');
-    // Wide tabs: the lift can remain inside the original target, exercising
-    // React Aria's synthetic-click fallback after a prevented touch gesture.
+    // An open menu is captured at pointer-down and must block content-area navigation.
+    await tab(ids[2]).tap(); await page.locator('.tab-actions-menu').waitFor();
+    await swipe(400, 220, -160); assert.equal(await active(), ids[2], 'open menu allowed terminal-area switching');
+    await page.keyboard.press('Escape'); await page.locator('.tab-actions-menu').waitFor({state: 'hidden'});
+    // Wide tabs leave enough spatial tolerance for realistic tap jitter. The
+    // recovered activation must still be a switch, never an accidental menu.
     await page.setViewportSize({width: 2400, height: 700});
     await sleep(300);
-    const wide = await tab(ids[2]).boundingBox();
-    assert(wide.y >= 0 && wide.y < 50 && wide.width > 120, 'wide tab must be visible throughout the gesture');
-    await start(wide.x + 20, wide.y + wide.height / 2); await move(wide.x + 120, wide.y + wide.height / 2); await end(); await sleep(150);
-    assert.equal(await active(), ordered[index - 1], 'wide-tab swipe was replaced by a compatibility click');
+    const wideTarget = ordered.find(id => id !== ids[2]);
+    const wide = await tab(wideTarget).boundingBox();
+    assert(wide.y >= 0 && wide.y < 50 && wide.width > 120 && wide.height >= 44, 'wide touch target must be visible');
+    await noisyTap(wideTarget, -16, 5); await wait(async () => await active() === wideTarget, 'jittered wide-tab tap');
     assert.equal(await page.locator('.tab-actions-menu').count(), 0);
     await page.screenshot({path: path.join(dir, 'touch-swipe.png')});
     // Both fingers are reserved for native pinch, even when added mid-swipe.
@@ -82,6 +103,7 @@ module.exports = async function touchSwipeRegression({page: desktop, context, br
     }
     await end(); assert.equal(await active(), pinchActive, 'native pinch switched terminal');
     await wait(() => page.evaluate(() => visualViewport.scale > 1), 'native pinch zoom');
-    report('touchTerminalNavigation', {overflowScrolls: true, overflowEdge: true, fittingContent: true, wideTabNoClick: true, pinchZoom: true, verticalPreserved: true});
+    report('touchTerminalNavigation', {overflowScrolls: true, overflowEdge: true, fittingContent: true, menuBlocked: true,
+      wideTabJitter: true, pinchZoom: true, verticalPreserved: true});
   } finally {await mobile.close();}
 };

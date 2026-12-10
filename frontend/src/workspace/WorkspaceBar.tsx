@@ -28,6 +28,7 @@ export function WorkspaceBar(props: Props) {
   const [dialog, setDialog] = useState<SplitRequest | null>(null);
   const [dragging, setDragging] = useState(false);
   const dragMode = useRef<boolean | null>(null);
+  const tabScroll = useRef<HTMLDivElement>(null);
   const surfaceStyle = {'--hub-bar-opacity': (100 - props.transparency) / 100,
     '--bar-ink': `var(--color-workspace-bar-${props.lightTerminal ? 'ink' : 'inverse-ink'})`} as CSSProperties;
   const units = navigationUnits(workspace, wide);
@@ -44,6 +45,21 @@ export function WorkspaceBar(props: Props) {
     const valid = new Set(navigationUnits(workspace, wide).map(unit => unit.id));
     setMenu(current => current && !valid.has(current) ? null : current);
   }, [workspace.units, wide]);
+  const selectedUnitId = units.find(unit => isGroup(unit) ? unit.members.includes(workspace.view.active) : unit.id === workspace.view.active)?.id;
+  const unitOrder = units.map(unit => unit.id).join(' ');
+  useEffect(() => {
+    const scroll = tabScroll.current;
+    if (!scroll) return;
+    const reveal = () => {
+      const selected = scroll.querySelector('.session-tab.selected');
+      if (selected instanceof HTMLElement) selected.scrollIntoView({block: 'nearest', inline: 'nearest'});
+    };
+    reveal();
+    if (typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(reveal);
+    observer.observe(scroll);
+    return () => observer.disconnect();
+  }, [selectedUnitId, unitOrder, wide]);
   const label = (group: SplitGroup) => (instances.get(group.members[0])?.label ?? group.members[0]) + ' · ' + group.members.length;
   const join = (id: string, group: string) => wide && props.onEdit({type: 'join', id, group}, id);
 
@@ -96,9 +112,9 @@ export function WorkspaceBar(props: Props) {
     </InstanceActions>;
   };
 
-  const leftPress = (event: React.MouseEvent) => {
+  const primaryPress = (event: React.PointerEvent) => {
     const target = event.target as Element;
-    if (event.button !== 0 || target.closest('[data-no-drag]')) return;
+    if (event.pointerType === 'touch' || event.button !== 0 || target.closest('[data-no-drag]')) return;
     const tab = target.closest<HTMLElement>('[data-tab-id]');
     if (tab && event.currentTarget.contains(tab)) {
       const unit = units.find(item => item.id === tab.dataset.tabId);
@@ -112,7 +128,7 @@ export function WorkspaceBar(props: Props) {
       if (value) {dragMode.current = wide; setMenu(null);}
     }} onFinish={onFocus}>
       <header className="workspace-bar workspace-surface" data-light-terminal={props.lightTerminal} style={surfaceStyle} inert={props.blocked}>
-        <div className="session-tabs-scroll" title={t('tabGestureHint')} onMouseDownCapture={leftPress}>
+        <div ref={tabScroll} className="session-tabs-scroll" title={t('tabGestureHint')} onPointerDownCapture={primaryPress}>
           <WorkspaceSortList scope="tabs" units={units.map(unit => [unit.id])}>{units.map((unit, i) => {
             const group = isGroup(unit) ? unit : null;
             const instance = !group ? instances.get(unit.id) : undefined;

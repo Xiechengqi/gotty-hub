@@ -29,16 +29,23 @@ module.exports = async ({page, context, browser, hub, ids, api, wait, sleep, dir
   async function geometry() {
     return page.evaluate(() => {
       const bounds = e => {const r=e.getBoundingClientRect();return {x:r.x,y:r.y,width:r.width,height:r.height};};
+      const strip=document.querySelector('.session-tabs-scroll');
       const tabs=[...document.querySelectorAll('.session-tab')].map(bounds);
       const buttons=[...document.querySelectorAll('.workspace-bar-actions>button')].map(bounds);
-      return {tabs,buttons,terminal:bounds(document.querySelector('.terminals')),bar:bounds(document.querySelector('.workspace-bar')),width:innerWidth,height:visualViewport.height,overflow:document.documentElement.scrollWidth>innerWidth};
+      return {tabs,buttons,terminal:bounds(document.querySelector('.terminals')),bar:bounds(document.querySelector('.workspace-bar')),width:innerWidth,height:visualViewport.height,overflow:document.documentElement.scrollWidth>innerWidth,
+        strip:{...bounds(strip),scrollWidth:strip.scrollWidth,clientWidth:strip.clientWidth,scrollLeft:strip.scrollLeft}};
     });
   }
   async function checkGeometry() {
     const g=await geometry();assert.equal(g.buttons.length,2);
     assert(Math.abs(g.terminal.y)<1 && Math.abs(g.terminal.height-g.height)<1,JSON.stringify(g));
-    assert(!g.overflow);assert(Math.max(...g.tabs.map(t=>t.width))-Math.min(...g.tabs.map(t=>t.width))<1,'tabs must share remaining width');
-    assert(Math.abs(g.tabs[0].x)<1);assert(Math.abs(g.tabs.at(-1).x+g.tabs.at(-1).width-g.buttons[0].x)<1);
+    assert(!g.overflow);assert(Math.max(...g.tabs.map(t=>t.width))-Math.min(...g.tabs.map(t=>t.width))<1,'tabs must share a uniform width');
+    assert(Math.abs(g.strip.x)<1);assert(Math.abs(g.strip.x+g.strip.width-g.buttons[0].x)<1);
+    if(g.strip.scrollWidth>g.strip.clientWidth+2){
+      assert(g.tabs.every(t=>t.width>=64&&t.height>=44),'compact touch tabs must keep a minimum target size');
+    }else{
+      assert(Math.abs(g.tabs[0].x)<1);assert(Math.abs(g.tabs.at(-1).x+g.tabs.at(-1).width-g.buttons[0].x)<1);
+    }
     assert(Math.abs(g.buttons[0].width-g.buttons[1].width)<1);assert(Math.abs(g.buttons[1].x+g.buttons[1].width-g.width)<1);
     return g;
   }

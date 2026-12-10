@@ -169,7 +169,19 @@ html,body{margin:0;overflow-x:clip}body{background:var(--color-background-primar
 .terminal-clear-control{inset-block-start:32px}.terminal-upload-control{inset-block-start:64px}
 .real-terminal .terminal-message{inset-block-start:calc(var(--hub-bar-height) + 8px)}
 .terminal-state{inset-block-start:calc(var(--hub-bar-height) + 132px)}
-@media(max-width:767px){.app{position:fixed;inset-inline:0;top:var(--hub-viewport-top,0px);--hub-chrome-height:28px}.workspace-bar-actions>button>svg{inline-size:18px;block-size:18px}.tab-menu-item,.language-toggle{min-block-size:44px}.terminal-toolbar{block-size:132px}.terminal-clear-control{inset-block-start:44px}.terminal-upload-control{inset-block-start:88px}.terminal-state{inset-block-start:calc(var(--hub-bar-height) + 144px)}}
+@media(max-width:767px),(pointer:coarse){
+  .app{position:fixed;inset-inline:0;top:var(--hub-viewport-top,0px);--hub-chrome-height:44px}
+  .workspace-bar-actions>button>svg{inline-size:18px;block-size:18px}
+  .workspace-bar .session-tabs-scroll{overflow-x:auto;overflow-y:hidden;touch-action:pan-x pinch-zoom;overscroll-behavior-x:contain;scrollbar-width:none}
+  .workspace-bar .session-tabs-scroll::-webkit-scrollbar{display:none}
+  .workspace-tab-unit{min-inline-size:64px}
+  .workspace-bar .tab-trigger{touch-action:pan-x pinch-zoom}
+  .tab-menu-item,.language-toggle{min-block-size:44px}
+  .terminal-toolbar{block-size:132px}
+  .terminal-clear-control{inset-block-start:44px}
+  .terminal-upload-control{inset-block-start:88px}
+  .terminal-state{inset-block-start:calc(var(--hub-bar-height) + 144px)}
+}
 
 /* Apply to scroll containers as well as the document: overflow:clip is not one. */
 html[data-hub-tab-swipe=true],html[data-hub-tab-swipe=true] body,html[data-hub-tab-swipe=true] .xterm-host{overscroll-behavior-x:none}

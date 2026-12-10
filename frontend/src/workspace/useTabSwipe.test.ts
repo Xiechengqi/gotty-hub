@@ -133,8 +133,14 @@ it('keeps native vertical scrolling, horizontal content overflow, taps and long 
   Object.defineProperties(host, {scrollWidth: {value: 1200}, clientWidth: {value: 500}});
   touchEvent('touchstart', 300); expect(touchEvent('touchmove', 100).defaultPrevented).toBe(false);
   touchEvent('touchend', 100); expect(select).not.toHaveBeenCalled();
-  touchEvent('touchstart', 300, 16, tabs); touchEvent('touchmove', 100, 16, tabs); touchEvent('touchend', 100, 16, tabs);
-  expect(select).toHaveBeenCalledExactlyOnceWith('b');
+});
+
+it('leaves tab-row touches to tapping, native strip scrolling and long-press sorting', () => {
+  const button = tabs.querySelector('button')!;
+  touchEvent('touchstart', 300, 16, button);
+  expect(touchEvent('touchmove', 100, 16, button).defaultPrevented).toBe(false);
+  expect(touchEvent('touchend', 100, 16, button).defaultPrevented).toBe(false);
+  expect(select).not.toHaveBeenCalled();
 });
 
 it('does not switch for a pinch, cancellation, disabled setting or an invalidated touch', () => {
