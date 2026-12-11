@@ -100,6 +100,11 @@ module.exports = async ({page,context,browser,hub,ids,api,wait,dir,report,instal
   assert(await page.evaluate(()=>window.zoomOriginal.panes.every(pane=>pane.host===document.querySelector('.terminal-slot[data-instance-id="'+pane.id+'"] .xterm-host')
     &&pane.term===document.querySelector('.terminal-slot[data-instance-id="'+pane.id+'"] .xterm'))&&window.zoomOriginal.sockets.every(socket=>socket.readyState===1)),'zoom remounted a terminal or reconnected a socket');
 
+  // Double-clicking the terminal surface toggles the same temporary zoom in both directions.
+  await slot(page,b).locator('.xterm-host').dblclick();await enlarged(page);
+  assert.equal(await zoom(page).getAttribute('data-instance-id'),b);
+  await slot(page,b).locator('.xterm-host').dblclick();await restored(page);
+
   // The label is a toggle, and the backdrop must not activate the underlying tab.
   await badge(page).click();await enlarged(page);await badge(page).click();await restored(page);
   await badge(page).focus();await page.keyboard.press('Enter');await enlarged(page);

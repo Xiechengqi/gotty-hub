@@ -181,6 +181,7 @@ function App() {
   const [deleteTarget,setDeleteTarget] = useState<{id:string;name:string}|null>(null);
   const [paneZoom,setPaneZoom] = useState<{account:string|null;group:string;id:string}>();
   const terminalsRef=useRef<HTMLDivElement>(null);
+  const panePointerType=useRef('mouse');
   const [workspaceSize,setWorkspaceSize]=useState({width:0,height:0});
   useLayoutEffect(()=>{
     const element=terminalsRef.current;if(!element)return;
@@ -211,6 +212,15 @@ function App() {
     workspaceSync.select(id,wide);
     setPaneZoom({account:account?.id??null,group:group.id,id});
     requestTerminalFocus(id);
+  }
+  function paneZoomDoubleClick(event:React.MouseEvent<HTMLDivElement>,id:string){
+    if(!group||event.button!==0||panePointerType.current!=='mouse')return;
+    const target=event.target instanceof Element?event.target:null;
+    if(!target?.closest('.terminal-pane-content'))return;
+    if(target.closest('button,input,textarea,select,a,[contenteditable=true],.terminal-toolbar,.workspace-pages'))return;
+    event.preventDefault();
+    event.stopPropagation();
+    togglePaneZoom(id);
   }
   const swipeHint=useTabSwipe(mainRef,{account:preview?'preview':account?.id,
     enabled:!zoomedId&&interaction.tabSwipe&&(preview||!!account&&preferencesLoaded)&&opened.length>1,
@@ -353,11 +363,12 @@ function App() {
               data-instance-id={id} data-focused={visible&&active===id} data-top-row={row===1}
               data-pane-zoomed={zoomed||undefined} inert={!!zoomedId&&!zoomed}
               style={grid&&!zoomed?{gridColumn:column,gridRow:row}:undefined} hidden={!visible}
-              onFocusCapture={()=>focusPane(id)} onPointerDownCapture={()=>focusPane(id)}>
+              onFocusCapture={()=>focusPane(id)} onPointerDownCapture={event=>{panePointerType.current=event.pointerType;focusPane(id);}}
+              onDoubleClickCapture={event=>paneZoomDoubleClick(event,id)}>
               <div className="terminal-pane-content">
                 {group&&visible&&<Button variant="ghost" size="xs" className="pane-identity text-caption-1-semibold"
                   aria-label={zoomLabel+' · '+info.label} title={zoomLabel} aria-pressed={zoomed}
-                  trailingIcon={zoomed?RiCollapseDiagonalLine:RiExpandDiagonalLine} onClick={()=>togglePaneZoom(id)}>
+                  trailingIcon={zoomed?RiCollapseDiagonalLine:RiExpandDiagonalLine} onClick={event=>{if(event.detail!==2)togglePaneZoom(id)}}>
                   {info.online ? info.icon : <span className="pane-offline-dot" role="img" aria-label={t('offline')}/>}
                   <bdi className="pane-name" aria-hidden="true">{info.label}{info.online&&!info.writable&&' · '+t('readOnly')}</bdi>
                 </Button>}
