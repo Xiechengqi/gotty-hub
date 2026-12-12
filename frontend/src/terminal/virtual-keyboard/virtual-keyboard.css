@@ -1,0 +1,185 @@
+/* The application-owned virtual keyboard floats over the terminal instead of
+   resizing it. Its surface stays translucent so output remains readable while
+   typing; contrast preferences force it opaque. z-index 50 sits above the
+   pane-zoom layer (41) and below real modal dialogs (100). */
+.hub-virtual-keyboard {
+  position: fixed;
+  inset-inline: 0;
+  inset-block-end: 0;
+  z-index: 50;
+  width: min(100%, 1080px);
+  margin-inline: auto;
+  box-sizing: border-box;
+  padding: 5px max(6px, env(safe-area-inset-right)) calc(6px + env(safe-area-inset-bottom)) max(6px, env(safe-area-inset-left));
+  background: rgba(18, 21, 28, var(--hub-vkbd-surface-alpha, .78));
+  border: 1px solid rgba(255, 255, 255, .16);
+  border-bottom: 0;
+  border-radius: 13px 13px 0 0;
+  box-shadow: 0 -8px 28px rgba(0, 0, 0, .35);
+  touch-action: manipulation;
+  user-select: none;
+  -webkit-user-select: none;
+  color: #eef2f7;
+  font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+}
+.hub-virtual-keyboard.free {
+  inset-inline: auto;
+  border-radius: 13px;
+  border-bottom: 1px solid rgba(255, 255, 255, .16);
+}
+.hub-virtual-keyboard[hidden] { display: none; }
+.hub-vkbd-top {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 30px;
+  margin-bottom: 5px;
+}
+.hub-vkbd-spacer { flex: 1; min-width: 0; }
+.hub-virtual-keyboard.collapsed .hub-vkbd-top { margin-bottom: 0; }
+.hub-vkbd-tool {
+  flex: 0 0 auto;
+  min-width: 32px;
+  height: 30px;
+  border: 0;
+  border-radius: 6px;
+  background: rgba(255, 255, 255, calc(var(--hub-vkbd-key-alpha, .9) * .13));
+  color: #eef;
+  font-size: 15px;
+  padding: 0 7px;
+  touch-action: manipulation;
+}
+.hub-vkbd-tool.toggled { background: rgba(92, 164, 255, .5); color: #fff; }
+.hub-vkbd-tool.drag { cursor: grab; touch-action: none; }
+.hub-vkbd-tool.drag:active { cursor: grabbing; }
+.hub-vkbd-resize {
+  position: absolute;
+  inset-inline-end: 2px;
+  bottom: 2px;
+  width: 34px;
+  height: 34px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: rgba(255, 255, 255, .62);
+  font-size: 16px;
+  line-height: 34px;
+  text-align: center;
+  cursor: nwse-resize;
+  touch-action: none;
+  padding: 0;
+  z-index: 3;
+}
+.hub-vkbd-inputbar {
+  display: none;
+  align-items: flex-start;
+  gap: 4px;
+  min-height: 32px;
+  margin-bottom: 5px;
+  padding-inline-end: 36px;
+}
+.hub-vkbd-inputbar.active { display: flex; }
+.hub-vkbd-preedit {
+  flex: 0 0 auto;
+  max-width: 24%;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  color: #9fd0ff;
+  font-size: 15px;
+  line-height: 32px;
+  padding: 0 5px;
+  min-width: 0;
+}
+.hub-vkbd-preedit:empty { display: none; }
+.hub-vkbd-candidates {
+  flex: 1;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: stretch;
+  align-content: flex-start;
+  gap: 4px;
+  min-width: 0;
+  overflow: visible;
+}
+.hub-vkbd-candidate {
+  flex: 0 0 auto;
+  min-width: 34px;
+  padding: 0 9px;
+  border: 0;
+  border-radius: 6px;
+  background: rgba(255, 255, 255, calc(var(--hub-vkbd-key-alpha, .9) * .12));
+  color: #fff;
+  font-size: 16px;
+  line-height: 32px;
+  touch-action: manipulation;
+}
+.hub-vkbd-candidate.active { background: rgba(92, 164, 255, .45); }
+.hub-vkbd-status {
+  flex: 1;
+  min-width: 0;
+  color: rgba(255, 255, 255, .62);
+  font-size: 13px;
+  line-height: 32px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.hub-vkbd-status:empty { display: none; }
+.hub-vkbd-rows { display: flex; flex-direction: column; gap: 5px; }
+.hub-virtual-keyboard.collapsed .hub-vkbd-rows,
+.hub-virtual-keyboard.collapsed .hub-vkbd-inputbar,
+.hub-virtual-keyboard.collapsed .hub-vkbd-resize { display: none; }
+.hub-vkbd-row { display: flex; gap: 5px; width: 100%; }
+.hub-virtual-keyboard.standard { --hub-vkbd-key-height: clamp(44px, 7vh, 58px); }
+.hub-vkbd-key {
+  flex: var(--grow, 1) 1 0;
+  min-width: 0;
+  height: var(--hub-vkbd-key-height, clamp(34px, 5.7vh, 48px));
+  border: 1px solid rgba(255, 255, 255, .13);
+  border-radius: 7px;
+  background: rgba(242, 245, 250, var(--hub-vkbd-key-alpha, .92));
+  color: #16191f;
+  font: 500 15px/1 system-ui, -apple-system, sans-serif;
+  font-size: var(--hub-vkbd-key-font, clamp(15px, 2.1vh, 19px));
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0 3px;
+  box-shadow: 0 1px 0 rgba(0, 0, 0, .28);
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  white-space: nowrap;
+  overflow: hidden;
+}
+.hub-vkbd-key.control {
+  background: rgba(170, 183, 201, var(--hub-vkbd-key-alpha, .9));
+  color: #111820;
+  font-size: clamp(12px, 1.7vh, 15px);
+}
+.hub-vkbd-key.active,
+.hub-vkbd-key:active {
+  background: rgba(116, 171, 255, var(--hub-vkbd-key-alpha, .95));
+  color: #07111f;
+  transform: translateY(1px);
+}
+.hub-vkbd-key.armed { background: rgba(120, 190, 120, var(--hub-vkbd-key-alpha, .95)); color: #07111f; }
+.hub-vkbd-key.toggled { background: rgba(80, 145, 235, var(--hub-vkbd-key-alpha, .96)); color: #fff; }
+.hub-vkbd-key:disabled { opacity: .45; }
+/* The terminal row carries Esc/Tab/modifiers/arrows: slightly slimmer than
+   letter keys so all eight fit a narrow phone in one row. */
+.hub-vkbd-row:first-child .hub-vkbd-key {
+  height: calc(var(--hub-vkbd-key-height, clamp(34px, 5.7vh, 48px)) * .78);
+  font-size: clamp(11px, 1.6vh, 13px);
+}
+@media (max-width: 640px) {
+  .hub-vkbd-preedit { font-size: 14px; }
+  .hub-vkbd-candidate { padding: 0 7px; }
+  .hub-vkbd-row { gap: 3px; }
+  .hub-vkbd-rows { gap: 3px; }
+  .hub-virtual-keyboard { padding-top: 4px; }
+}
+@media (prefers-contrast: more) {
+  .hub-virtual-keyboard { --hub-vkbd-surface-alpha: .95 !important; --hub-vkbd-key-alpha: 1 !important; }
+}

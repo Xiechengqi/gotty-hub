@@ -32,8 +32,11 @@ import {emptyWorkspace, emptyView, groupFor, isGroup, openedUnits, tabIds} from 
 import {useWorkspace, type WorkspaceSnapshot} from './workspace/useWorkspace';
 import {WorkspacePages, type PaneInstance} from './workspace/WorkspaceControls';
 import {SPLIT_MIN_WIDTH, SPLIT_VIEWPORT, terminalGrid} from './workspace/grid';
-import {useInteractionSettings} from './workspace/interactionSettings';
+import {useInteractionSettings, type MobileKeyboardMode} from './workspace/interactionSettings';
 import {useTabSwipe} from './workspace/useTabSwipe';
+import {useVirtualKeyboard} from './terminal/virtual-keyboard/VirtualKeyboard';
+import {computeOverlapShift} from './terminal/virtual-keyboard/keyboard-geometry';
+import type {TerminalKeyboardTarget} from './terminal/virtual-keyboard/keyboard-controller';
 
 type Group = 'production' | 'development' | 'personal';
 type Instance = { status?: 'red'|'gray'|'yellow'|'green'; capabilities?: {write?:boolean;files?:boolean;asr?:boolean;controls?:boolean}; id: string; name: string; description: MessageKey; group: Group; online: boolean; role: 'owner' | 'operator' | 'observer'; host: string };
@@ -174,6 +177,64 @@ function App() {
   },[account?.id]);
 
   const [locale,setLocale] = useState(initialLocale);
+  // Application-owned virtual keyboard: one instance typed into whichever
+  // terminal is active. Targets register per terminal; the geometry sync
+  // shifts occluded pane content up without resizing the terminal grid, so
+  // the PTY never receives a SIGWINCH from keyboard use.
+  const keyboardTargets = useRef(new Map<string, TerminalKeyboardTarget>());
+  const [keyboardOpen, setKeyboardOpen] = useState(false);
+  const activeTerminalRef = useRef('');
+  const syncKeyboardGeometry = useCallback((panel?: HTMLElement | null) => {
+    const element = panel ?? keyboardRef.current?.element ?? null;
+    const open = !!(element && keyboardRef.current?.isOpen());
+    const keyboardRect = open ? element!.getBoundingClientRect() : null;
+    for (const target of keyboardTargets.current.values()) {
+      const host = target.host?.();
+      if (!host || !target.setKeyboardShift) continue;
+      const visual = host.getBoundingClientRect();
+      if (visual.height <= 0) {target.setKeyboardShift(0); continue;}
+      // getBoundingClientRect includes the applied transform; undo it so the
+      // shift is computed against the pane's true layout position.
+      const applied = target.keyboardShift?.() ?? 0;
+      const base = {top: visual.top + applied, bottom: visual.bottom + applied, left: visual.left, right: visual.right, height: visual.height};
+      target.setKeyboardShift(keyboardRect ? computeOverlapShift(base, keyboardRect) : 0);
+    }
+  }, []);
+  const registerKeyboardTarget = useCallback((id: string, target: TerminalKeyboardTarget | undefined) => {
+    if (target) keyboardTargets.current.set(id, target);
+    else keyboardTargets.current.delete(id);
+    syncKeyboardGeometry();
+  }, [syncKeyboardGeometry]);
+  const keyboardRef = useVirtualKeyboard({
+    account: preview ? 'preview' : account?.id,
+    prefs: interaction.keyboardPrefs,
+    getTarget: () => {
+      const target = activeTerminalRef.current ? keyboardTargets.current.get(activeTerminalRef.current) : undefined;
+      return target ?? null;
+    },
+    locale,
+    onGeometryChange: panel => syncKeyboardGeometry(panel),
+    onVisibilityChange: open => {setKeyboardOpen(open); syncKeyboardGeometry();},
+    onPrefsChange: update => {try {interaction.updateKeyboardPrefs(update);} catch { /* Preview and signed-out sessions keep prefs in memory only. */ }},
+  });
+  const toggleKeyboard = useCallback(() => {keyboardRef.current?.toggle();}, [keyboardRef]);
+  const switchKeyboardMode = useCallback((mode: MobileKeyboardMode) => {
+    try {interaction.updateKeyboardPrefs({mode});} catch { /* See onPrefsChange. */ }
+    if (mode === 'system') keyboardRef.current?.close('mode');
+  }, [interaction, keyboardRef]);
+  useEffect(() => {
+    const sync = () => syncKeyboardGeometry();
+    window.addEventListener('resize', sync);
+    window.visualViewport?.addEventListener('resize', sync);
+    return () => {
+      window.removeEventListener('resize', sync);
+      window.visualViewport?.removeEventListener('resize', sync);
+    };
+  }, [syncKeyboardGeometry]);
+  // Pane layout, zoom, paging and connection changes all move terminal rects;
+  // resyncing after every render keeps the occlusion shift exact at the cost
+  // of a handful of getBoundingClientRect calls.
+  useEffect(() => {syncKeyboardGeometry();});
   const t = (key: MessageKey) => translate(locale,key);
   const opened=useMemo(()=>openedUnits(workspace.units).flatMap(tabIds),[workspace.units]);
   const [adminOpen,setAdminOpen]=useState(false);
@@ -192,6 +253,19 @@ function App() {
     measure();const observer=new ResizeObserver(measure);observer.observe(element);return()=>observer.disconnect();
   },[]);
   const active=workspace.view.active;
+  activeTerminalRef.current = active;
+  // Switching the input target mid-composition must not leak one terminal's
+  // pinyin into another.
+  const compositionActive = useRef('');
+  useEffect(() => {
+    if (compositionActive.current && compositionActive.current !== active) keyboardRef.current?.cancelComposition();
+    compositionActive.current = active;
+  }, [active, keyboardRef]);
+  // Saving settings with the system keyboard mode must retire an open panel
+  // even though the save path bypasses the long-press mode switch.
+  useEffect(() => {
+    if (interaction.keyboardPrefs.mode === 'system') keyboardRef.current?.close('mode');
+  }, [interaction.keyboardPrefs.mode, keyboardRef]);
   const wide=layoutViewportFits&&workspaceSize.width>=SPLIT_MIN_WIDTH;
   const group=wide?groupFor(workspace.units,active):undefined;
   const grid=group?terminalGrid(group.members.length,workspaceSize.width,workspaceSize.height,
@@ -319,7 +393,7 @@ function App() {
       const url=new URL(location.href);url.searchParams.delete('auth');history.replaceState(null,'',url);
     }catch(error){fail(error)}finally{setBusy(false)}
   }
-  function terminal(i:Instance){if(!preview)return <RealTerminal key={i.id} id={i.id} writable={i.role!=='observer'&&i.capabilities?.write===true} asr={i.capabilities?.asr===true} files={i.capabilities?.files===true} owner={i.role==='owner'} controls={i.capabilities?.controls===true} onActions={registerActions} visible={visibleIds.has(i.id)} focused={active===i.id} admission={admission} focusRequest={focusTarget?.id===i.id?focusTarget.request:0} onFocusHandled={focusHandled} locale={locale} settings={displaySnapshot.settings} instanceName={i.name} onAppearance={value => {reportedAppearance.current[i.id] = value;}}/>;return <section className="terminal-panel dark" key={i.id}>
+  function terminal(i:Instance){if(!preview)return <RealTerminal key={i.id} id={i.id} writable={i.role!=='observer'&&i.capabilities?.write===true} asr={i.capabilities?.asr===true} files={i.capabilities?.files===true} owner={i.role==='owner'} controls={i.capabilities?.controls===true} onActions={registerActions} visible={visibleIds.has(i.id)} focused={active===i.id} admission={admission} focusRequest={focusTarget?.id===i.id?focusTarget.request:0} onFocusHandled={focusHandled} locale={locale} settings={displaySnapshot.settings} mobileKeyboardMode={interaction.keyboardPrefs.mode} keyboardOpen={keyboardOpen} onToggleKeyboard={toggleKeyboard} onSwitchKeyboardMode={switchKeyboardMode} onKeyboardTarget={registerKeyboardTarget} instanceName={i.name} onAppearance={value => {reportedAppearance.current[i.id] = value;}}/>;return <section className="terminal-panel dark" key={i.id}>
     <div className="terminal-heading text-caption-1-regular"><span className="terminal-host"><span className="status-dot"/>{i.host}</span><span>{t(i.role==='observer'?'readOnly':'writable')} · {t('demo')}</span></div>
     <div className="terminal-output" dir="ltr"><p className="text-text-tertiary">{t('connectedDemo')}</p><p className="text-text-tertiary">{t('terminalPreview')}</p><br/><p><span className="terminal-prompt">{i.host}</span><span className="text-text-tertiary"> ~ % </span>gotty --version</p><p>GoTTY · web terminal</p><br/><p><span className="terminal-prompt">{i.host}</span><span className="text-text-tertiary"> ~ % </span><span className="cursor"/></p></div>
     <div className="terminal-keys">{['Esc','Ctrl','Tab','↑','↓','←','→','⌨'].map(k=><Button key={k} variant="secondary" onClick={()=>setNotice('keyNotice')}>{k}</Button>)}</div>
@@ -416,7 +490,7 @@ function App() {
     </Modal>
     <AddInstanceModal open={panel==='connect'} onClose={closePanel} address={account?.hub_address ?? location.origin} username={preview?'owner':account?.username ?? ''} closed={workspace.units.flatMap(unit=>{const instance=!isGroup(unit)&&unit.hidden&&paneInstances.get(unit.id);return instance?[instance]:[];})} onReopen={id=>{workspaceSync.select(id,wide,true);requestTerminalFocus(id);}} locale={locale}/>
     <DeleteInstanceDialog key={'delete:'+(account?.id||'preview')} instance={deleteTarget} canDelete={instances.some(i=>i.id===deleteTarget?.id&&i.role==='owner')} locale={locale} onDelete={deleteInstance} onClose={()=>{setDeleteTarget(null);requestTerminalFocus(workspaceRef.current.view.active);}}/>
-    <TerminalSettings key={account?.id || 'preview'} open={terminalSettingsOpen && (!!account || preview)} onClose={() => setTerminalSettingsOpen(false)} onPreviewTransparency={setBarPreview} snapshot={displaySnapshot} legacy={reportedAppearance.current[active] || readAppearance(active)} locale={locale} loading={terminalPreferences.loading} loadError={terminalPreferences.error} tabSwipe={interaction.tabSwipe} defaultTabSwipe={interaction.defaultTabSwipe} onSave={async (settings, revision, tabSwipe) => {if (preview) setPreviewSettings({settings, revision: revision + 1}); else await terminalPreferences.save(settings, revision); interaction.saveTabSwipe(tabSwipe);}}/>
+    <TerminalSettings key={account?.id || 'preview'} open={terminalSettingsOpen && (!!account || preview)} onClose={() => setTerminalSettingsOpen(false)} onPreviewTransparency={setBarPreview} snapshot={displaySnapshot} legacy={reportedAppearance.current[active] || readAppearance(active)} locale={locale} loading={terminalPreferences.loading} loadError={terminalPreferences.error} tabSwipe={interaction.tabSwipe} defaultTabSwipe={interaction.defaultTabSwipe} keyboardPrefs={interaction.keyboardPrefs} onSave={async (settings, revision, tabSwipe, keyboard) => {if (preview) setPreviewSettings({settings, revision: revision + 1}); else await terminalPreferences.save(settings, revision); interaction.saveTabSwipe(tabSwipe); interaction.updateKeyboardPrefs(keyboard);}}/>
     {account?.is_admin&&<AdminPanel open={adminOpen} onClose={()=>setAdminOpen(false)} locale={locale}/>}
     {workspaceError&&<div className="notice workspace-save-error">
       <span className="text-body-2-regular" role="alert">{workspaceError}</span>

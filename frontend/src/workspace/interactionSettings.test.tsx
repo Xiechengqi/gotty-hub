@@ -1,7 +1,7 @@
 import {act} from 'react';
 import {createRoot} from 'react-dom/client';
 import {afterEach, beforeEach, expect, it, vi} from 'vitest';
-import {defaultTabSwipe, interactionSettingsKey, readTabSwipe, useInteractionSettings} from './interactionSettings';
+import {defaultTabSwipe, DEFAULT_KEYBOARD_PREFS, interactionSettingsKey, readKeyboardPrefs, readTabSwipe, useInteractionSettings} from './interactionSettings';
 
 let node: HTMLDivElement, root: ReturnType<typeof createRoot>, current: ReturnType<typeof useInteractionSettings>;
 function Probe({account}: {account: string}) {current = useInteractionSettings(account); return null;}
@@ -23,7 +23,7 @@ it('defaults on for Macs and touchscreens, preserving the opt-in on other deskto
 it('persists explicit false, survives remount and isolates accounts from server appearance', async () => {
   await act(async () => root.render(<Probe account="first"/>));
   await act(async () => current.saveTabSwipe(false));
-  expect(JSON.parse(localStorage.getItem(interactionSettingsKey('first'))!)).toEqual({schemaVersion: 1, tabSwipe: false});
+  expect(JSON.parse(localStorage.getItem(interactionSettingsKey('first'))!)).toEqual({schemaVersion: 1, tabSwipe: false, keyboard: DEFAULT_KEYBOARD_PREFS});
   await act(async () => root.render(null));
   await act(async () => root.render(<Probe account="first"/>)); expect(current.tabSwipe).toBe(false);
   await act(async () => current.saveTabSwipe(true)); const staleSave = current.saveTabSwipe;
@@ -43,4 +43,20 @@ it('accepts same-browser storage updates and recovers from invalid or blocked st
   expect(current.tabSwipe).toBe(true);
   vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {throw Error('blocked');});
   await act(async () => current.saveTabSwipe(false)); expect(current.tabSwipe).toBe(false);
+});
+
+it('keeps keyboard prefs backward compatible and clamps invalid values', async () => {
+  expect(readKeyboardPrefs('missing')).toEqual(DEFAULT_KEYBOARD_PREFS);
+  localStorage.setItem(interactionSettingsKey('first'), JSON.stringify({schemaVersion: 1, tabSwipe: true}));
+  expect(readKeyboardPrefs('first')).toEqual(DEFAULT_KEYBOARD_PREFS);
+  localStorage.setItem(interactionSettingsKey('first'), JSON.stringify({schemaVersion: 1, keyboard: {mode: 'system', opacity: 250, size: 'huge', pinned: 1, layout: {x: 'a'}}}));
+  expect(readKeyboardPrefs('first')).toEqual({...DEFAULT_KEYBOARD_PREFS, mode: 'system', opacity: 100});
+  await act(async () => root.render(<Probe account="first"/>));
+  await act(async () => current.updateKeyboardPrefs({opacity: 55, layout: {x: 4, y: 200, width: 320, keyHeight: 44}}));
+  const stored = JSON.parse(localStorage.getItem(interactionSettingsKey('first'))!);
+  expect(stored.keyboard.opacity).toBe(55);
+  expect(stored.keyboard.mode).toBe('system');
+  expect(stored.keyboard.layout).toEqual({x: 4, y: 200, width: 320, keyHeight: 44});
+  await act(async () => current.updateKeyboardPrefs({layout: null}));
+  expect(readKeyboardPrefs('first').layout).toBeNull();
 });

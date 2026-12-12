@@ -13,10 +13,11 @@ import {InitialPresentation} from '@gotty/terminal-core/presentation';
 import {reportPaste} from './PasteProgress';
 import {VoiceInput} from '@gotty/terminal-core/voice-input';
 import {defaultDisplayOptions, displayOptions, NORD_THEME, BUILTIN_THEMES, type Appearance} from '@gotty/terminal-core/appearance';
-import {RiDeleteBinLine, RiUpload2Line, RiGroupLine, RiArrowDownLine} from '@remixicon/react';
+import {RiDeleteBinLine, RiUpload2Line, RiGroupLine, RiArrowDownLine, RiKeyboardLine} from '@remixicon/react';
 import {Button} from '@/components/base/buttons/button';
 import {InputBase} from '@/components/base/input/input';
 import {AlertDialog, Modal, ModalBody, ModalHeader} from '@/components/base/modal/modal';
+import {cx} from '@/utils/cx';
 import {api} from '../api';
 import {terminalMessage} from './messages';
 import {createTransfer, TransferModal, type Transfer} from './Transfer';
@@ -29,14 +30,17 @@ import {ShareManager, type Control} from './ShareManager';
 import {HubConnection} from './connection';
 import type {TerminalAdmission} from './admission';
 import {MobileKeys} from './MobileKeys';
+import type {TerminalKeyboardTarget} from './virtual-keyboard/keyboard-controller';
+import type {MobileKeyboardMode} from '../workspace/interactionSettings';
 import '@xterm/xterm/css/xterm.css';
 
 type Controller = {refresh: () => void; term: Xterm; viewport: ViewportFollow; measure: () => void; send: (data: string) => void; view: () => void; control: Control; upload: (file: File, signal: AbortSignal, progress: (value: UploadProgress) => void) => Promise<boolean>};
 type UploadState = UploadProgress & {file: File; status: 'uploading' | 'success' | 'sent' | 'error'; error?: string};
 export type TerminalActions = {refresh: () => void; restart: () => void; restartAvailable: boolean; canRestart: boolean};
-type Props = {onActions?: (id: string, actions: TerminalActions | undefined) => void; id: string; writable: boolean; visible: boolean; focused?: boolean; admission?: TerminalAdmission; locale: string; asr?: boolean; files?: boolean; owner?: boolean; controls?: boolean; settings?: TerminalSettings | null; instanceName?: string; onAppearance?: (value: Appearance) => void; focusRequest?: number; onFocusHandled?: (id: string, request: number) => void};
+type Props = {onActions?: (id: string, actions: TerminalActions | undefined) => void; id: string; writable: boolean; visible: boolean; focused?: boolean; admission?: TerminalAdmission; locale: string; asr?: boolean; files?: boolean; owner?: boolean; controls?: boolean; settings?: TerminalSettings | null; instanceName?: string; onAppearance?: (value: Appearance) => void; focusRequest?: number; onFocusHandled?: (id: string, request: number) => void;
+  mobileKeyboardMode?: MobileKeyboardMode; keyboardOpen?: boolean; onToggleKeyboard?: () => void; onSwitchKeyboardMode?: (mode: MobileKeyboardMode) => void; onKeyboardTarget?: (id: string, target: TerminalKeyboardTarget | undefined) => void};
 
-export function RealTerminal({id, writable, visible, focused, admission, locale, asr = false, files = false, owner = false, controls = false, settings, instanceName, onAppearance, focusRequest = 0, onFocusHandled, onActions}: Props) {
+export function RealTerminal({id, writable, visible, focused, admission, locale, asr = false, files = false, owner = false, controls = false, settings, instanceName, onAppearance, focusRequest = 0, onFocusHandled, onActions, mobileKeyboardMode = 'system', keyboardOpen = false, onToggleKeyboard, onSwitchKeyboardMode, onKeyboardTarget}: Props) {
   const host = useRef<HTMLDivElement>(null);
   const view = useRef(visible); view.current = visible;
   const selected = useRef(focused); selected.current = focused;
@@ -69,6 +73,9 @@ export function RealTerminal({id, writable, visible, focused, admission, locale,
   const [apiRunning, setAPIRunning] = useState(false);
   const [following, setFollowing] = useState(true);
   const resumeInput = useCallback(() => controller.current?.viewport.userInput(), []);
+  const [touchCapable] = useState(() => (window.matchMedia?.('(pointer: coarse)').matches ?? false) || navigator.maxTouchPoints > 0);
+  const keyboardModeTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
+  const keyboardModeToggled = useRef(false);
 
   const [refreshConfirm, setRefreshConfirm] = useState(false);
   const refreshPending = useRef(false);
@@ -293,7 +300,29 @@ export function RealTerminal({id, writable, visible, focused, admission, locale,
         return uploadFile(file, connection, bufferSize, uploadAcknowledged, signal, progress);
       },
     };
+    // The application-owned keyboard bypasses xterm's textarea entirely: its
+    // keys produce final byte sequences, so inputTransform (the system-mode
+    // modifier strip) must not re-encode them. controller.send shares the
+    // paste/upload path semantics of hardware input.
+    let keyboardShift = 0;
+    onKeyboardTarget?.(id, {
+      send: data => {if (!disposed) controller.current?.send(data);},
+      applicationCursorKeys: () => term.modes.applicationCursorKeysMode,
+      writable: () => writable && !disposed,
+      host: () => host.current,
+      keyboardShift: () => keyboardShift,
+      setKeyboardShift: pixels => {
+        keyboardShift = pixels;
+        if (!host.current) return;
+        host.current.style.transform = pixels ? `translateY(${-pixels}px)` : '';
+        // Floating controls live outside the shifted scroller; the per-pane
+        // variable moves them with the content only where the pane is
+        // actually occluded, leaving unobstructed split panes untouched.
+        host.current.parentElement?.style.setProperty('--hub-pane-keyboard-shift', `${pixels}px`);
+      },
+    });
     return () => {
+      onKeyboardTarget?.(id, undefined);
       disposed = true; if (aliveTerm.current === term) aliveTerm.current = undefined; uploadAbort.current?.abort(); uploadAbort.current = undefined; setUpload(undefined); clearTimeout(messageTimer); cancelAnimationFrame(fitFrame); voice?.close(); zmodem?.dispose();
       window.visualViewport?.removeEventListener('resize', viewportChanged); window.visualViewport?.removeEventListener('scroll', viewportChanged); controller.current = undefined; clearInterval(interval);
       document.removeEventListener('visibilitychange', report); window.removeEventListener('focus', report); window.removeEventListener('blur', report); document.removeEventListener('focusin', report);
@@ -324,6 +353,56 @@ export function RealTerminal({id, writable, visible, focused, admission, locale,
     frame = requestAnimationFrame(() => {frame = requestAnimationFrame(focus);});
     return () => cancelAnimationFrame(frame);
   }, [visible, focusRequest, id]);
+
+  // The builtin keyboard types without focusing editable elements. Pinning
+  // inputmode=none on xterm's textarea keeps the system keyboard closed when
+  // the terminal is tapped, while hardware keyboards keep working through
+  // xterm's normal keydown path. Mobile browsers apply inputmode changes only
+  // on (re)focus, so cycle the focus once when the mode flips mid-session.
+  const builtinKeyboard = mobileKeyboardMode === 'builtin' && config.mobile_keys !== false;
+  useEffect(() => {
+    const textarea = terminal?.textarea;
+    if (!textarea) return;
+    if (builtinKeyboard) textarea.setAttribute('inputmode', 'none');
+    else textarea.removeAttribute('inputmode');
+    if (document.activeElement === textarea) {
+      textarea.blur();
+      textarea.focus({preventScroll: true});
+    }
+  }, [terminal, builtinKeyboard]);
+  // Double-tapping the terminal content toggles the builtin keyboard. Taps are
+  // only observed, never consumed: mouse-aware applications (vim, tmux) still
+  // receive both click events, and single-tap focusing is unchanged.
+  const toggleKeyboardRef = useRef(onToggleKeyboard); toggleKeyboardRef.current = onToggleKeyboard;
+  useEffect(() => {
+    const element = host.current;
+    if (!element || !builtinKeyboard) return;
+    let down: {x: number; y: number; time: number} | null = null, tap: {x: number; y: number; time: number} | null = null;
+    const onDown = (event: PointerEvent) => {
+      if (event.pointerType !== 'touch' || !event.isPrimary) return;
+      down = {x: event.clientX, y: event.clientY, time: performance.now()};
+    };
+    const onCancel = () => {down = null; tap = null;};
+    const onUp = (event: PointerEvent) => {
+      if (event.pointerType !== 'touch' || !event.isPrimary || !down) return;
+      const now = performance.now();
+      if (now - down.time > 430 || Math.hypot(event.clientX - down.x, event.clientY - down.y) > 28) {tap = null; return;}
+      const previous = tap;
+      tap = {x: event.clientX, y: event.clientY, time: now};
+      if (!previous || now - previous.time > 380) return;
+      if (Math.hypot(event.clientX - previous.x, event.clientY - previous.y) > 44) return;
+      tap = null;
+      toggleKeyboardRef.current?.();
+    };
+    element.addEventListener('pointerdown', onDown, true);
+    element.addEventListener('pointerup', onUp, true);
+    element.addEventListener('pointercancel', onCancel, true);
+    return () => {
+      element.removeEventListener('pointerdown', onDown, true);
+      element.removeEventListener('pointerup', onUp, true);
+      element.removeEventListener('pointercancel', onCancel, true);
+    };
+  }, [builtinKeyboard]);
 
   async function pasteImages(images: File[]) {
     if (uploadAbort.current) {setMessage(terminalMessage('Another upload is running', locale)); return;}
@@ -356,6 +435,30 @@ export function RealTerminal({id, writable, visible, focused, admission, locale,
       <ShareManager open={shareOpen} onOpenChange={setShareOpen} trigger={<Button className="terminal-control terminal-connections" variant="ghost" size="xs" leadingIcon={RiGroupLine} title={named(zh ? '连接数 / 分享管理' : 'Connections / Share manager') + '\n' + describeGeometry(terminalState, localSize, locale)} aria-label={named(`${zh ? '连接数' : 'Connections'}: ${count}`)} disabled={!owner || !controls || !connected}>{count}</Button>} control={control} enabled={config.share_enabled === true} locale={locale}/>
       {writable && <Button className="terminal-control terminal-clear-control" variant="ghost" size="xs" iconOnly leadingIcon={RiDeleteBinLine} title={named(zh ? '清理历史' : 'Clear history')} aria-label={named(zh ? '清理历史' : 'Clear history')} disabled={!connected} onClick={() => {controller.current?.send('clear\n'); controller.current?.term.clear(); controller.current?.term.focus();}}/>}
       {writable && files && <Button className="terminal-control terminal-upload-control" variant="ghost" size="xs" iconOnly leadingIcon={RiUpload2Line} title={named(zh ? '上传文件' : 'Upload file')} aria-label={named(zh ? '上传文件' : 'Upload file')} disabled={!connected || !!uploadAbort.current} onClick={() => uploadInput.current?.click()}/>}
+      {writable && touchCapable && config.mobile_keys !== false && onToggleKeyboard && <Button className={cx('terminal-control terminal-keyboard-control', keyboardOpen && builtinKeyboard && 'keyboard-open')} variant="ghost" size="xs" iconOnly leadingIcon={RiKeyboardLine}
+        title={named((zh ? '虚拟键盘' : 'Virtual keyboard') + (builtinKeyboard ? '' : zh ? '（系统键盘模式，长按切换）' : ' (system mode, hold to switch)'))}
+        aria-label={named(zh ? '虚拟键盘' : 'Virtual keyboard')} aria-pressed={keyboardOpen && builtinKeyboard} disabled={!connected}
+        onPointerDown={event => {
+          if (event.pointerType !== 'touch') return;
+          keyboardModeToggled.current = false;
+          clearTimeout(keyboardModeTimer.current);
+          keyboardModeTimer.current = setTimeout(() => {
+            keyboardModeToggled.current = true;
+            onSwitchKeyboardMode?.(builtinKeyboard ? 'system' : 'builtin');
+          }, 650);
+        }}
+        onPointerUp={() => clearTimeout(keyboardModeTimer.current)}
+        onPointerLeave={() => clearTimeout(keyboardModeTimer.current)}
+        onPointerCancel={() => clearTimeout(keyboardModeTimer.current)}
+        onClick={() => {
+          if (keyboardModeToggled.current) {keyboardModeToggled.current = false; return;}
+          if (builtinKeyboard) {onToggleKeyboard(); return;}
+          // System mode: the button toggles the textarea focus that controls
+          // the system keyboard, mirroring the builtin toggle.
+          const textarea = controller.current?.term.textarea;
+          if (document.activeElement === textarea) textarea?.blur();
+          else controller.current?.term.focus();
+        }}/>}
     </div>
     {config.show_terminal_state && terminalState && <div className="terminal-state text-caption-1-regular" dir="ltr">{terminalState.activeCols} × {terminalState.activeRows} · {terminalState.policy}</div>}
     {apiRunning && <div className="terminal-api-indicator text-caption-1-regular" role="status">API running</div>}
@@ -364,7 +467,7 @@ export function RealTerminal({id, writable, visible, focused, admission, locale,
     {/* FileList must bypass TextField's controlled string value. */}
     <div hidden><InputBase ref={uploadInput} type="file" aria-label={zh ? '选择上传文件' : 'Choose file to upload'} onChange={event => {const file = event.currentTarget.files?.[0]; event.currentTarget.value = ''; if (file) void startUpload(file);}}/></div>
     {!following && <Button className="terminal-return-input" variant="secondary" size="small" leadingIcon={RiArrowDownLine} onPointerDown={event => event.preventDefault()} onClick={() => {resumeInput(); controller.current?.term.focus();}}>{zh ? '回到输入位置' : 'Return to input'}</Button>}
-    <MobileKeys term={terminal} enabled={writable&&visible&&connected&&config.mobile_keys!==false} transform={setInputTransform} locale={locale} onInput={resumeInput}/>
+    <MobileKeys term={terminal} enabled={writable&&visible&&connected&&config.mobile_keys!==false&&!builtinKeyboard} transform={setInputTransform} locale={locale} onInput={resumeInput}/>
     <TransferModal transfer={transfer} locale={locale} onClose={() => setTransfer(null)}/>
     <AlertDialog isOpen={restartConfirm} onOpenChange={setRestartConfirm} title={zh ? '重启 GoTTY' : 'Restart GoTTY'} description={zh ? `确认重启“${instanceName || id}”？此实例的连接和正在运行的命令可能中断。` : `Restart “${instanceName || id}”? Connections and running commands on this instance may be interrupted.`} confirmLabel={zh ? '重启' : 'Restart'} cancelLabel={zh ? '取消' : 'Cancel'} pendingLabel={zh ? '发送中…' : 'Sending…'} isConfirmDisabled={!owner || !controls || !connected || !config.restart_mode || config.restart_mode === 'disabled'} onConfirm={async () => {
       if (restartPending.current || !owner || !controls || !connected || !config.restart_mode || config.restart_mode === 'disabled') return;
