@@ -174,6 +174,10 @@ function installInspection() {
     await require('./paste-regressions.cjs')({page,context,browser,hub,ids,devices,directURL,api,wait,sleep,dir,report,installInspection,errors});
     assert.deepEqual(errors,[]);report('browserErrors',errors);return;
   }
+  if(process.env.WORKSPACE_SUITE==='media'){
+    await require('./media-regressions.cjs')({page,hub,ids,wait,sleep,dir,report});
+    assert.deepEqual(errors,[]);report('browserErrors',errors);return;
+  }
   if(process.env.WORKSPACE_SUITE==='upload'){
     await require('./upload-regressions.cjs')({page,context,browser,hub,ids,devices,api,wait,sleep,dir,report,installInspection,errors});
     assert.deepEqual(errors,[]);report('browserErrors',errors);return;

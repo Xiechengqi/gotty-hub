@@ -9,6 +9,7 @@ import {WebTTY, type Terminal, type TerminalStatePayload} from '@gotty/terminal-
 import {bindPaste} from '@gotty/terminal-core/paste';
 import {describeGeometry} from '@gotty/terminal-core/geometry';
 import {ViewportFollow} from '@gotty/terminal-core/viewport-follow';
+import {MediaController} from '@gotty/terminal-core/media';
 import {InitialPresentation} from '@gotty/terminal-core/presentation';
 import {reportPaste} from './PasteProgress';
 import {VoiceInput} from '@gotty/terminal-core/voice-input';
@@ -139,6 +140,10 @@ export function RealTerminal({id, writable, visible, focused, admission, locale,
     const parsed = term.onWriteParsed(presentation.outputParsed);
     setTerminal(term);
     const element = host.current;
+    const media = writable ? new MediaController({terminal: term, container: element, send: json => mediaSend(json), notify: (msg, timeout) => showMessage(msg, timeout)}) : null;
+    let mediaSender: (json: string) => void = () => {};
+    const mediaSend = (json: string) => mediaSender(json);
+    media?.attach();
     try {
       const webgl = new WebglAddon();
       webgl.onContextLoss(() => {webgl.dispose(); element.dataset.terminalRenderer = 'dom';});
@@ -215,7 +220,8 @@ export function RealTerminal({id, writable, visible, focused, admission, locale,
     const makeTransfer = () => writable && files ? createTransfer(data => term.write(data), data => input(data), setTransfer, enabled => {term.options.disableStdin = !enabled || !writable;}) : null;
     let zmodem = makeTransfer();
     const adapter: Terminal & {setUploadFileBufferSize: (size: number) => void} = {
-      setPasteSender: sender => {paste = sender;}, onPasteProgress: (state, cancel, dismiss) => {if (!disposed) reportPaste(id, nameRef.current, state, cancel, dismiss);},
+      setPasteSender: sender => {paste = sender;},
+      setMediaSender: sender => {mediaSender = sender;}, handleMediaEvent: payload => media?.handleServerEvent(payload), onPasteProgress: (state, cancel, dismiss) => {if (!disposed) reportPaste(id, nameRef.current, state, cancel, dismiss);},
       isVisible: () => view.current, onHistoryStatus: truncated => {if (host.current) host.current.dataset.historyTruncated = String(truncated); if (truncated) showMessage('Older output exceeded the retained history limit.', 6000);},
       info: () => {
         // Visibility reports precede the deferred font/ResizeObserver fit.
@@ -228,7 +234,7 @@ export function RealTerminal({id, writable, visible, focused, admission, locale,
         } catch { /* Await valid font metrics. */ }
         return {columns: requestedSize?.cols ?? 0, rows: requestedSize?.rows ?? 0};
       }, output: (data, replay) => {if (zmodem && !replay) zmodem.consume(data); else term.write(data);},
-      flushOutput: callback => term.write(new Uint8Array(0), callback), setReplayMode: active => {replaying = active; viewport.setReplayMode(active); presentation.replay(active); element.dataset.replayActive = String(active);},
+      flushOutput: callback => term.write(new Uint8Array(0), callback), setReplayMode: active => {replaying = active; media?.setReplayActive(active); viewport.setReplayMode(active); presentation.replay(active); element.dataset.replayActive = String(active);},
       showMessage, removeMessage: () => showMessage('', 0), setWindowTitle: () => {},
       setPreferences: value => {
         preferences.current = value;
@@ -323,7 +329,8 @@ export function RealTerminal({id, writable, visible, focused, admission, locale,
     });
     return () => {
       onKeyboardTarget?.(id, undefined);
-      disposed = true; if (aliveTerm.current === term) aliveTerm.current = undefined; uploadAbort.current?.abort(); uploadAbort.current = undefined; setUpload(undefined); clearTimeout(messageTimer); cancelAnimationFrame(fitFrame); voice?.close(); zmodem?.dispose();
+      disposed = true;
+    media?.dispose(); if (aliveTerm.current === term) aliveTerm.current = undefined; uploadAbort.current?.abort(); uploadAbort.current = undefined; setUpload(undefined); clearTimeout(messageTimer); cancelAnimationFrame(fitFrame); voice?.close(); zmodem?.dispose();
       window.visualViewport?.removeEventListener('resize', viewportChanged); window.visualViewport?.removeEventListener('scroll', viewportChanged); controller.current = undefined; clearInterval(interval);
       document.removeEventListener('visibilitychange', report); window.removeEventListener('focus', report); window.removeEventListener('blur', report); document.removeEventListener('focusin', report);
       stop(); unbindPaste(); reportPaste(id, nameRef.current, undefined); observer.disconnect(); subscription.dispose(); binary.dispose(); selection.dispose(); osc.dispose(); parsed.dispose(); presentation.dispose(); viewport.dispose(); term.dispose();
