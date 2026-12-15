@@ -99,7 +99,9 @@ function installInspection() {
       const root = path.join(dir, 'files-' + i);
       fs.mkdirSync(root);
       fs.writeFileSync(path.join(root, 'instance.txt'), 'instance ' + i);
-      args.unshift('--file-browser', '--file-browser-root', root);
+      args.unshift('--file-browser-root', root);
+    } else if (process.env.WORKSPACE_SUITE === 'files' && i === 3) {
+      args.unshift('--file-browser=false');
     }
     // This suite explicitly covers the legacy manual ownership protocol.
     if (process.env.WORKSPACE_SUITE === 'dataflow') args.unshift('--resize-policy', 'leader');

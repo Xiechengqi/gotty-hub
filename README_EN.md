@@ -110,10 +110,10 @@ Binding credentials are isolated by stable listening address, port and base path
 
 ## Browse terminal files
 
-Run this command in a project directory on the **GoTTY host**. For a bound instance, add `--file-browser --file-browser-root "$PWD"` before the child command in your existing invocation. Keep its address, port, base path and identity file.
+Run this command in a project directory on the **GoTTY host**. Current GoTTY versions enable browsing by default for writable sessions with root `/`. Keep its address, port, base path and identity file.
 
 ```sh
-gotty --address 127.0.0.1 --permit-write --file-browser --file-browser-root "$PWD" bash
+gotty --address 127.0.0.1 -w bash
 ```
 
 1. In Hub, click **Browse files** next to Upload in the upper-right terminal toolbar. Each tab or split pane uses its own instance. No shell setup is required.
@@ -122,7 +122,7 @@ gotty --address 127.0.0.1 --permit-write --file-browser --file-browser-root "$PW
 
 Zoom images, play audio and video, read text and Markdown, preview PDFs, inspect ZIP/TAR listings or download files. Media codecs and PDF support depend on the browser. Hub buffers audio and video over WebSocket before playback. The 512 MiB per-Blob limit also applies to downloads.
 
-**Missing button?** Check both `--permit-write` and `--file-browser` on GoTTY, confirm you are an owner or operator and check that the Hub frontend is up to date. Browsing is off by default. Operators can read hidden files under the root, so choose a trusted directory. See [deployment and verification](docs/FILE_BROWSER.md) (Chinese).
+**Missing button?** Check that GoTTY allows writing and browsing, confirm you are an owner or operator and check that the Hub frontend is up to date. Operators can read system and hidden files accessible to the service account. Use `--file-browser-root "$PWD"` to restrict the directory or `--file-browser=false` to disable browsing. See [deployment and verification](docs/FILE_BROWSER.md) (Chinese).
 
 ## Accounts and Permissions
 

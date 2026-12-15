@@ -110,10 +110,10 @@ gotty --permit-write bash
 
 ## 在终端中浏览文件
 
-在 **GoTTY 所在主机**的项目目录运行以下命令。已有绑定的实例只需在原命令的 `bash` 等子命令前添加 `--file-browser --file-browser-root "$PWD"`，保留原监听地址、端口、基路径和身份文件。
+在 **GoTTY 所在主机**运行以下命令。新版 GoTTY 可写会话默认开启浏览，根目录为 `/`。升级已有实例时保留原监听地址、端口、基路径和身份文件。
 
 ```sh
-gotty --address 127.0.0.1 --permit-write --file-browser --file-browser-root "$PWD" bash
+gotty --address 127.0.0.1 -w bash
 ```
 
 1. 在 Hub 打开该终端，点击右上角上传按钮旁的**浏览文件**。每个标签页和分屏使用各自实例的目录。无需安装 shell 命令。
@@ -122,7 +122,7 @@ gotty --address 127.0.0.1 --permit-write --file-browser --file-browser-root "$PW
 
 支持图片缩放、音视频播放、文本和 Markdown 阅读、PDF 预览、ZIP/TAR 目录及下载。音视频和 PDF 取决于浏览器支持。Hub 通过 WebSocket 收齐音视频后播放，单个 Blob 上限为 512 MiB，下载也受此限制。
 
-**按钮未显示时**，确认 GoTTY 同时启用了 `--permit-write` 与 `--file-browser`，当前账号为所有者或操作者，并且 Hub 前端已升级。浏览默认关闭。开启后，操作者也能读取根目录内的隐藏文件。请只开放可信目录。详见[部署、排查与联合验证](docs/FILE_BROWSER.md)。
+**按钮未显示时**，确认 GoTTY 启用了 `--permit-write` 且未关闭浏览，当前账号为所有者或操作者，并且 Hub 前端已升级。默认范围包括服务账号可读取的系统文件和隐藏文件。可用 `--file-browser-root "$PWD"` 限定范围，或用 `--file-browser=false` 关闭文件浏览。详见[部署、排查与联合验证](docs/FILE_BROWSER.md)。
 
 ## 账号与权限
 
