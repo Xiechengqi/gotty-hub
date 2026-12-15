@@ -47,7 +47,7 @@ Each instance represents GoTTY's current shared PTY. Multiple browsers can use t
 - Additional open-source fonts load from Hub on demand and persist in the browser across reloads. Cursor and scrollback options still come from GoTTY.
 - Large clipboard pastes show centered progress, the instance name, byte counts, and Stop. Supported GoTTY versions confirm PTY writes; older versions show unconfirmed send progress. Interrupted input is never automatically resent. See the [paste review](docs/TERMINAL_PASTE_REVIEW.md).
 - Clients share one terminal grid. GoTTY defaults to an adaptive policy that prefers visible desktops, including when a phone connected first; phone reloads do not shrink an active desktop terminal. Hidden or expired controllers yield, and the connection-count tooltip explains geometry ownership. See the [adaptive geometry review](docs/ADAPTIVE_GEOMETRY_REVIEW.md). Terminal refresh retains the renderer and history; page reload restores GoTTY's in-memory history, Vim screen, and cursor, with 5000 history lines by default. See the [dataflow review](docs/TERMINAL_DATAFLOW_REVIEW.md).
-- The terminal toolbar provides connection counts, history clearing, uploads, and share management. Restart in the tab menu uses a power icon and requires confirmation. The instance details drawer, grant editor, credential rotation, tab close action, and move buttons have been removed.
+- The terminal toolbar provides connection counts, history clearing, file browsing, uploads, and share management. Restart in the tab menu uses a power icon and requires confirmation. The instance details drawer, grant editor, credential rotation, tab close action, and move buttons have been removed.
 - The same two-row, 16-key mobile keyboard as GoTTY when the software keyboard opens, with one-shot Ctrl / Alt / Shift and repeating navigation keys.
 - Owner, operator, and observer roles; terminal input, files, and voice follow both Hub permissions and GoTTY configuration.
 - Native uploads, drag-and-drop uploads, ZMODEM transfers, and optional ASR voice input. ZMODEM requires `rz` / `sz` on the remote device.
@@ -108,6 +108,22 @@ A green message confirms success and the fields become read-only. Use Edit to ch
 
 Binding credentials are isolated by stable listening address, port and base path in `~/.gotty/hub/<identity>.json`, or `~/.gotty-hub-bindings/<identity>.json` when `~/.gotty` is a configuration file. Concurrent use of one identity file is rejected before starting the command. Legacy shared files are preserved and require explicit selection after ownership is verified; see [migration and workspace validation](docs/WORKSPACE_RECOVERY.md). GoTTY reuses its existing authentication when a password is configured; otherwise, visitors to the main GoTTY page can manage the binding. Share pages cannot manage Hub configuration.
 
+## Browse terminal files
+
+Run this command in a project directory on the **GoTTY host**. For a bound instance, add `--file-browser --file-browser-root "$PWD"` before the child command in your existing invocation. Keep its address, port, base path and identity file.
+
+```sh
+gotty --address 127.0.0.1 --permit-write --file-browser --file-browser-root "$PWD" bash
+```
+
+1. In Hub, click **Browse files** next to Upload in the upper-right terminal toolbar. Each tab or split pane uses its own instance. No shell setup is required.
+2. Click a folder to expand it or its chevron to enter it. After `cd`, click the house icon to follow the terminal directory. Nested SSH does not change the file host.
+3. Select a file, use Up/Down to move between files, Space for Quick Look and Escape to go back. On mobile, tap the back button to return to the list. Closing the panel restores focus to the original terminal.
+
+Zoom images, play audio and video, read text and Markdown, preview PDFs, inspect ZIP/TAR listings or download files. Media codecs and PDF support depend on the browser. Hub buffers audio and video over WebSocket before playback. The 512 MiB per-Blob limit also applies to downloads.
+
+**Missing button?** Check both `--permit-write` and `--file-browser` on GoTTY, confirm you are an owner or operator and check that the Hub frontend is up to date. Browsing is off by default. Operators can read hidden files under the root, so choose a trusted directory. See [deployment and verification](docs/FILE_BROWSER.md) (Chinese).
+
 ## Accounts and Permissions
 
 Regular usernames contain 3–64 ASCII letters, digits, dots, hyphens, or underscores, starting with a letter or digit. Login is case-insensitive. Regular-user passwords must be 12–256 bytes; the database stores Argon2id hashes.
@@ -117,7 +133,7 @@ Access follows the roles below, and existing grants remain effective. The web co
 | Role | Capabilities |
 | --- | --- |
 | Owner | Use the terminal and delete its Hub binding; restart GoTTY and manage shares when supported by the device |
-| Operator | Use terminal input, file transfers, and enabled voice input |
+| Operator | Use terminal input and file transfers, plus file browsing and voice where enabled |
 | Observer | View terminal output and adjust terminal display settings for their own account |
 
 Writing still requires GoTTY's `--permit-write`; observers are always read-only. Knowing a username allows someone to register their own GoTTY instance to that user, but does not grant account login or access to existing instances.
@@ -271,6 +287,7 @@ After validation, it builds static musl binaries and SHA256 files for Linux amd6
 
 ## Project Documentation
 
+- [File browser deployment, permissions and integration tests (Chinese)](docs/FILE_BROWSER.md)
 The following detailed documents are currently in Chinese:
 
 - [Administration, configuration, and online updates](docs/ADMINISTRATION.md)

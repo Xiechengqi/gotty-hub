@@ -1,0 +1,64 @@
+# Hub 终端文件浏览与快速预览
+
+[使用方法](../README.md#在终端中浏览文件) · [English quick start](../README_EN.md#browse-terminal-files) · [WebTTY 协议](API.md#文件浏览与媒体消息)
+
+## 启用与升级
+
+1. 更新 Hub 至包含 `@gotty/terminal-core` 0.13.0 或兼容版本的构建。默认使用二进制内嵌的前端。如果部署设置了 `HUB_ASSETS`，同步更新该目录，避免继续加载旧资源。
+2. 在运行 GoTTY 的机器上检查 `gotty --help`，确认支持 `--file-browser` 和 `--file-browser-root`。将以下选项添加到 GoTTY 配置顶层，替换示例路径。无需修改 Hub 数据库或 shell 启动脚本。
+3. 保持实例的监听地址、端口、基路径和绑定身份文件不变，重启 GoTTY 并重新连接。确认右上角上传按钮旁有文件夹图标。
+
+```hcl
+permit_write = true
+file_browser = true
+file_browser_root = "/srv/project"
+```
+
+未设置 `file_browser_root` 时使用 GoTTY 启动目录。建议为每个实例显式配置一个项目目录，避免服务管理器使用意外的工作目录。不要把敏感目录挂载到浏览根目录中。
+
+## 谁能看到哪些文件
+
+| 条件 | 行为 |
+| --- | --- |
+| 所有者或操作者，设备可写并开启文件浏览 | 可浏览、预览和下载 GoTTY 服务进程在根目录内能读取的普通文件，包括隐藏文件。 |
+| 观察者、只读实例 | 不显示按钮。Hub 拒绝观察者的文件控制帧。 |
+| 旧实例或未启用文件浏览 | 可以保留原有上传功能。没有浏览按钮。 |
+| 多个标签或分屏 | 每个终端独立请求其设备目录。关闭面板后，输入焦点回到原终端。连接中断会关闭面板。 |
+
+文件源是运行 GoTTY 的主机。点击房子图标会重新查询终端进程的当前目录，无法定位时回到根目录。进入嵌套 SSH 或 tmux 不会自动切换到另一台机器或窗格。根目录设置不会隔离 shell 或改变上传目标。仅应给可信用户授予操作者角色。
+
+## 传输与限制
+
+Hub 通过已授权的终端 WebSocket 转发文件请求，不需要公开设备 HTTP 端口。文件内容不进入 PTY 或终端回放。浏览器按需请求每块最多 256 KiB 的数据。切换文件会停止后续读取，断线后需重新选择文件。
+
+- 图片原图、音视频、PDF 及下载在浏览器内组装为 Blob，每个文件上限为 **512 MiB**。音视频收齐后才能播放。浏览器需要支持相应编码和 PDF 阅读器。手机上可用内存可能更少。
+- 文本和 Markdown 分段预览，最多 2 MiB。ZIP 文件最大 32 MiB，支持未压缩的 TAR。压缩包只展示目录，最多 256 条。
+- GoTTY 直连入口支持 HTTP Range，适合大视频和大文件下载。可选 `gotty-play` 命令的 `--media-max-size` 不调整 Hub 文件浏览上限。
+- 代理应允许 WebSocket 升级和 Connector v1 的 1 MiB 消息。若额外设置 CSP，需允许 `img-src` 使用 `data:`、`blob:`，以及 `media-src` 和 `frame-src` 使用 `blob:`。保留 Hub 对脚本来源的限制。
+
+## 排查
+
+| 现象 | 优先检查 |
+| --- | --- |
+| 只有上传按钮 | 设备是否实际加载新参数，是否更新了 Hub 前端，连接初始化的偏好是否包含 `"file-browser":"socket"`。 |
+| 看到其他目录 | 查看面板顶部主机名与绝对路径，检查当前分屏和设备的 `file_browser_root`。 |
+| 能列出文件但无法预览 | 检查服务进程读取权限、文件大小、浏览器编码支持及 CSP 报错。先用一张小 PNG 验证连接。 |
+| 预览中途断开 | 检查设备在线状态、授权变化和代理消息大小限制。重连后重新打开面板。 |
+
+## 联合回归
+
+在 Hub 仓库根目录手动运行。以下命令假设 GoTTY 仓库位于相邻的 `../gotty`，两边使用匹配的共享组件源码。需安装 Go、Rust、Node.js 和 Chrome。测试创建临时数据库、账号及本机实例，使用内嵌 Hub 前端。
+
+```sh
+set -eu
+python3 scripts/check-core.py ../gotty
+(cd frontend && npm ci && npm test && npm run build)
+cargo build --release --locked
+(cd ../gotty && go build -o builds/gotty-files-test .)
+export HUB_BINARY="$PWD/target/release/gotty-hub"
+export GOTTY_BINARY="$(realpath ../gotty/builds/gotty-files-test)"
+export CHROMIUM_EXECUTABLE="$(command -v google-chrome)"
+WORKSPACE_SUITE=files node tests/workspace-regressions.cjs
+```
+
+[文件浏览用例](../tests/file-browser-regressions.cjs)检查桌面和触屏工具栏、图片解码、音视频播放进度、下载字节一致性、实例目录隔离、分屏焦点、断线重连及观察者拒绝。另可分别使用 `WORKSPACE_SUITE=media` 和 `WORKSPACE_SUITE=virtual-keyboard` 验证可选命令和虚拟键盘。

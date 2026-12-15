@@ -9,12 +9,13 @@ import {WebTTY, type Terminal, type TerminalStatePayload} from '@gotty/terminal-
 import {bindPaste} from '@gotty/terminal-core/paste';
 import {describeGeometry} from '@gotty/terminal-core/geometry';
 import {ViewportFollow} from '@gotty/terminal-core/viewport-follow';
+import type {FileBrowser} from '@gotty/terminal-core/file-browser';
 import {MediaController} from '@gotty/terminal-core/media';
 import {InitialPresentation} from '@gotty/terminal-core/presentation';
 import {reportPaste} from './PasteProgress';
 import {VoiceInput} from '@gotty/terminal-core/voice-input';
 import {defaultDisplayOptions, displayOptions, NORD_THEME, BUILTIN_THEMES, type Appearance} from '@gotty/terminal-core/appearance';
-import {RiDeleteBinLine, RiUpload2Line, RiGroupLine, RiArrowDownLine, RiKeyboardLine} from '@remixicon/react';
+import {RiDeleteBinLine, RiFolderOpenLine, RiUpload2Line, RiGroupLine, RiArrowDownLine, RiKeyboardLine} from '@remixicon/react';
 import {Button} from '@/components/base/buttons/button';
 import {InputBase} from '@/components/base/input/input';
 import {AlertDialog, Modal, ModalBody, ModalHeader} from '@/components/base/modal/modal';
@@ -67,6 +68,7 @@ export function RealTerminal({id, writable, visible, focused, admission, locale,
   const [localSize, setLocalSize] = useState<{columns: number; rows: number}>();
   const [transfer, setTransfer] = useState<Transfer | null>(null);
   const [shareOpen, setShareOpen] = useState(false);
+  const [fileBrowser, setFileBrowser] = useState<FileBrowser>();
   const [upload, setUpload] = useState<UploadState>();
   const [dragging, setDragging] = useState(false);
   const [colors, setColors] = useState({background: NORD_THEME.background, foreground: NORD_THEME.foreground});
@@ -140,9 +142,12 @@ export function RealTerminal({id, writable, visible, focused, admission, locale,
     const parsed = term.onWriteParsed(presentation.outputParsed);
     setTerminal(term);
     const element = host.current;
-    const media = writable ? new MediaController({terminal: term, container: element, send: json => mediaSend(json), notify: (msg, timeout) => showMessage(msg, timeout)}) : null;
+    const media = writable ? new MediaController({
+      terminal: term, container: element, send: json => mediaSender(json),
+      notify: (msg, timeout) => showMessage(msg, timeout),
+      onFileBrowser: setFileBrowser,
+    }) : null;
     let mediaSender: (json: string) => void = () => {};
-    const mediaSend = (json: string) => mediaSender(json);
     media?.attach();
     try {
       const webgl = new WebglAddon();
@@ -330,13 +335,16 @@ export function RealTerminal({id, writable, visible, focused, admission, locale,
     return () => {
       onKeyboardTarget?.(id, undefined);
       disposed = true;
-    media?.dispose(); if (aliveTerm.current === term) aliveTerm.current = undefined; uploadAbort.current?.abort(); uploadAbort.current = undefined; setUpload(undefined); clearTimeout(messageTimer); cancelAnimationFrame(fitFrame); voice?.close(); zmodem?.dispose();
+      media?.dispose(); if (aliveTerm.current === term) aliveTerm.current = undefined; uploadAbort.current?.abort(); uploadAbort.current = undefined; setUpload(undefined); clearTimeout(messageTimer); cancelAnimationFrame(fitFrame); voice?.close(); zmodem?.dispose();
       window.visualViewport?.removeEventListener('resize', viewportChanged); window.visualViewport?.removeEventListener('scroll', viewportChanged); controller.current = undefined; clearInterval(interval);
       document.removeEventListener('visibilitychange', report); window.removeEventListener('focus', report); window.removeEventListener('blur', report); document.removeEventListener('focusin', report);
       stop(); unbindPaste(); reportPaste(id, nameRef.current, undefined); observer.disconnect(); subscription.dispose(); binary.dispose(); selection.dispose(); osc.dispose(); parsed.dispose(); presentation.dispose(); viewport.dispose(); term.dispose();
       document.fonts?.removeEventListener('loadingdone',measure);
     };
   }, [id, writable, asr, files, owner, controls, applyAppearance, admission]);
+  useEffect(() => {
+    if (!visible) fileBrowser?.close();
+  }, [visible, fileBrowser]);
   // Browsers using DOM font measurement cannot measure a hidden pane. Reapply
   // its loaded font when shown so it does not retain the old cell dimensions.
   useEffect(() => {if (visible) {const value = controller.current; if (value) applyAppearance(value.term, value.measure);} else {setShareOpen(false);} controller.current?.view();}, [visible, applyAppearance]);
@@ -441,6 +449,9 @@ export function RealTerminal({id, writable, visible, focused, admission, locale,
     <div className="terminal-toolbar" role="toolbar" aria-label={named(zh ? 'GoTTY 终端工具' : 'GoTTY terminal controls')}>
       <ShareManager open={shareOpen} onOpenChange={setShareOpen} trigger={<Button className="terminal-control terminal-connections" variant="ghost" size="xs" leadingIcon={RiGroupLine} title={named(zh ? '连接数 / 分享管理' : 'Connections / Share manager') + '\n' + describeGeometry(terminalState, localSize, locale)} aria-label={named(`${zh ? '连接数' : 'Connections'}: ${count}`)} disabled={!owner || !controls || !connected}>{count}</Button>} control={control} enabled={config.share_enabled === true} locale={locale}/>
       {writable && <Button className="terminal-control terminal-clear-control" variant="ghost" size="xs" iconOnly leadingIcon={RiDeleteBinLine} title={named(zh ? '清理历史' : 'Clear history')} aria-label={named(zh ? '清理历史' : 'Clear history')} disabled={!connected} onClick={() => {controller.current?.send('clear\n'); controller.current?.term.clear(); controller.current?.term.focus();}}/>}
+      {writable && files && connected && fileBrowser && <Button className="terminal-control terminal-browse-control" variant="ghost" size="xs" iconOnly leadingIcon={RiFolderOpenLine}
+        title={named(zh ? '浏览文件' : 'Browse files')} aria-label={named(zh ? '浏览文件' : 'Browse files')} aria-haspopup="dialog"
+        onClick={() => fileBrowser.open()}/>}
       {writable && files && <Button className="terminal-control terminal-upload-control" variant="ghost" size="xs" iconOnly leadingIcon={RiUpload2Line} title={named(zh ? '上传文件' : 'Upload file')} aria-label={named(zh ? '上传文件' : 'Upload file')} disabled={!connected || !!uploadAbort.current} onClick={() => uploadInput.current?.click()}/>}
       {writable && touchCapable && config.mobile_keys !== false && onToggleKeyboard && <Button className={cx('terminal-control terminal-keyboard-control', keyboardOpen && builtinKeyboard && 'keyboard-open')} variant="ghost" size="xs" iconOnly leadingIcon={RiKeyboardLine}
         title={named((zh ? '虚拟键盘' : 'Virtual keyboard') + (builtinKeyboard ? '' : zh ? '（系统键盘模式，长按切换）' : ' (system mode, hold to switch)'))}

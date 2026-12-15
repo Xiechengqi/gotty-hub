@@ -88,13 +88,19 @@ function installInspection() {
 (async () => {
   assert(process.env.HUB_BINARY && process.env.GOTTY_BINARY, 'Set HUB_BINARY and GOTTY_BINARY to isolated test binaries');
   const hp = await port(); hub = `http://127.0.0.1:${hp}`;
-  start('hub', process.env.HUB_BINARY, ['serve'], {HUB_HOME: path.join(dir, 'hub-home'), HUB_DATABASE: `sqlite://${dir}/hub.db?mode=rwc`, HUB_LISTEN: `127.0.0.1:${hp}`, HUB_PASSWORD: randomUUID(), HUB_ASSETS: path.join(root, 'frontend/dist')});
+  start('hub', process.env.HUB_BINARY, ['serve'], {HUB_HOME: path.join(dir, 'hub-home'), HUB_DATABASE: `sqlite://${dir}/hub.db?mode=rwc`, HUB_LISTEN: `127.0.0.1:${hp}`, HUB_PASSWORD: randomUUID(), HUB_ASSETS: process.env.WORKSPACE_SUITE === 'files' ? undefined : path.join(root, 'frontend/dist')});
   await wait(async () => (await fetch(`${hub}/healthz`)).ok, 'Hub startup');
   await account('workspace-review');
   const ids = [], devices = [];
   for (let i = 1; i <= 12; i++) {
     const gp = await port(), url = `http://127.0.0.1:${gp}`, state = path.join(dir, `device-${i}.json`);
     const args = ['--config', '/dev/null', '--address', '127.0.0.1', '--port', String(gp), '--hub-state-file', state, '--permit-write', '--share-enabled=false', '--close-timeout', '1', 'bash', '--noprofile', '--norc'];
+    if (process.env.WORKSPACE_SUITE === 'files' && i <= 2) {
+      const root = path.join(dir, 'files-' + i);
+      fs.mkdirSync(root);
+      fs.writeFileSync(path.join(root, 'instance.txt'), 'instance ' + i);
+      args.unshift('--file-browser', '--file-browser-root', root);
+    }
     // This suite explicitly covers the legacy manual ownership protocol.
     if (process.env.WORKSPACE_SUITE === 'dataflow') args.unshift('--resize-policy', 'leader');
     const child = start(`gotty-${i}`, process.env.GOTTY_BINARY, args); devices.push({child, url, state, args});
@@ -172,6 +178,10 @@ function installInspection() {
   }
   if(process.env.WORKSPACE_SUITE==='paste'){
     await require('./paste-regressions.cjs')({page,context,browser,hub,ids,devices,directURL,api,wait,sleep,dir,report,installInspection,errors});
+    assert.deepEqual(errors,[]);report('browserErrors',errors);return;
+  }
+  if(process.env.WORKSPACE_SUITE==='files'){
+    await require('./file-browser-regressions.cjs')({page,context,browser,hub,ids,api,wait,dir,report,installInspection,errors});
     assert.deepEqual(errors,[]);report('browserErrors',errors);return;
   }
   if(process.env.WORKSPACE_SUITE==='media'){

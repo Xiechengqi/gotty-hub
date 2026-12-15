@@ -57,10 +57,25 @@ it('applies wire preferences and renders GoTTY controls with real WebTTY dispatc
  await act(async()=>{node.querySelector<HTMLButtonElement>('[aria-label="清理历史 · one"]')!.click();});
  expect(sockets[0].send.mock.calls.some(([data])=>data.startsWith('1')&&atob(data.slice(1))==='clear\n')).toBe(true);
 });
+it('mounts one file browser action for the advertised socket and clears it on disconnect',async()=>{
+ await act(async()=>root.render(<RealTerminal id="files" writable files visible locale="zh-CN"/>));
+ const socket = sockets[0];
+ await act(async()=>{socket.readyState=1;socket.onopen();});
+ const selector = '.terminal-toolbar .terminal-browse-control';
+ expect(node.querySelector(selector)).toBeNull();
+ await act(async()=>{
+  for(let n=0;n<2;n++)socket.onmessage({data:'4'+JSON.stringify({'file-browser':'socket'})});
+ });
+ expect(node.querySelectorAll(selector)).toHaveLength(1);
+ expect(node.querySelector(selector)?.getAttribute('aria-label')).toBe('浏览文件 · files');
+ expect(node.querySelector('.file-browser-btn')).toBeNull();
+ await act(async()=>{socket.readyState=3;socket.onclose(new CloseEvent('close',{code:1008,reason:'Access revoked'}));});
+ expect(node.querySelector(selector)).toBeNull();
+});
 it('keeps observer controls local and hides remote write and owner actions',async()=>{
  await act(async()=>root.render(<RealTerminal id="read" writable={false} files visible locale="en-US" onActions={registerActions}/>));
  expect(node.querySelector('[aria-label="Display settings"]')).toBeNull();
- for(const label of ['Clear history','Upload file','Restart GoTTY']) expect(node.querySelector(`[aria-label="${label} · read"]`)).toBeNull();
+ for(const label of ['Clear history','Upload file','Browse files','Restart GoTTY']) expect(node.querySelector(`[aria-label="${label} · read"]`)).toBeNull();
  expect(actions.read).toMatchObject({restartAvailable:false,canRestart:false,refresh:expect.any(Function)});
  await act(async()=>actions.read.restart());
 });

@@ -36,6 +36,19 @@ Hub 页面先等待旧连接的终端解析队列排空，再请求 ticket，收
 
 终端后续采用原有 WebTTY 字符串：`1`+base64 输入，`3`+尺寸 JSON；服务端 `1`+base64 输出，回放 epoch/offset 保持原核心实现。`{viewing:boolean}` 上报可见且聚焦视图，3秒续约、10秒过期。观察者只接收输出，不得输入/resize/文件/ASR。ASR 后续音频二进制及 `Done` 文本沿专用通道传到已配置后端。
 
+### 文件浏览与媒体消息
+
+浏览器和设备通过已授权的终端流交换文件消息。初始化帧 `4` 的顶层偏好 `"file-browser":"socket"` 表示该连接可用文件浏览。仅有设备的 `files` 能力不足以显示浏览按钮。观察者不能发送帧 `6`，GoTTY 还会独立验证浏览开关、客户端和路径。
+
+| 方向 | 帧 | 内容 |
+| --- | --- | --- |
+| 浏览器 → GoTTY | `6` + JSON | `v`、`id`、`op`，按操作提供 `path`、`offset` 或 `token`。 |
+| GoTTY → 浏览器 | `f` + JSON | 文件浏览返回 `op:"file"`、请求 ID 和结果或 `error`。只发给原连接。 |
+
+`cwd` 查询设备目录，`list` 分页列出目录，`stat` 查询元数据，`read` 按字节偏移读取 Base64 编码的分块，`thumbnail` 和 `archive` 请求预览，`release` 释放选择且无响应。根目录用 `.` 表示。`list` 的分页偏移使用服务端返回值。
+
+可选命令 `gotty-play` 共用帧前缀，使用 `open`、`accept`、`ack`、`cancel` 控制传输。浏览器收到 `offer` 后要求用户确认，随后接收 `chunk`、`end` 或 `error`。Hub 无需文件 REST 接口。详见[文件浏览及联合验证](FILE_BROWSER.md)。
+
 ## 设备 WS
 
 `/connector/v1/connect` 用 Authorization Bearer 设备凭据和 `X-Instance-ID` 实例身份请求头鉴权。首帧 hello 协商 protocol=1，Hub 返回 hello_ack 及 generation。帧 `{kind,stream?,data}`；种类、限额、时序、替换与轮换参见 [架构决策](ARCHITECTURE_DECISIONS.md)。data 帧的 JSON data 是 WebTTY 原始字符串，避免重新解释终端内容；ASR 二进制按 base64 包装。

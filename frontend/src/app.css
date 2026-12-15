@@ -169,7 +169,9 @@ html,body{margin:0;overflow-x:clip}body{background:var(--color-background-primar
 .terminal-slot{position:relative}
 
 .terminal-toolbar{block-size:120px}
-.terminal-clear-control{inset-block-start:32px}.terminal-upload-control{inset-block-start:64px}
+.terminal-clear-control,.terminal-keyboard-control{inset-block-start:32px}
+.terminal-upload-control,.terminal-browse-control{inset-block-start:64px}
+.terminal-toolbar :is(.terminal-browse-control,.terminal-keyboard-control){inset-inline-end:32px}
 .real-terminal .terminal-message{inset-block-start:calc(var(--hub-bar-height) + 8px)}
 .terminal-state{inset-block-start:calc(var(--hub-bar-height) + 132px)}
 @media(max-width:767px),(pointer:coarse){
@@ -181,8 +183,9 @@ html,body{margin:0;overflow-x:clip}body{background:var(--color-background-primar
   .workspace-bar .tab-trigger{touch-action:pan-x pinch-zoom}
   .tab-menu-item,.language-toggle{min-block-size:44px}
   .terminal-toolbar{block-size:132px}
-  .terminal-clear-control{inset-block-start:44px}
-  .terminal-upload-control{inset-block-start:88px}
+  .terminal-clear-control,.terminal-keyboard-control{inset-block-start:44px}
+  .terminal-upload-control,.terminal-browse-control{inset-block-start:88px}
+  .terminal-toolbar :is(.terminal-browse-control,.terminal-keyboard-control){inset-inline-end:44px}
   .terminal-state{inset-block-start:calc(var(--hub-bar-height) + 144px)}
 }
 

@@ -115,7 +115,7 @@ impl Store {
             .split_once("<script id=\"hub-bootstrap\">")
             .and_then(|(_, rest)| rest.split_once("</script>"))
             .map(|(source, _)| format!(" 'sha256-{}'", STANDARD.encode(Sha256::digest(source))));
-        let csp = format!("default-src 'self'; script-src 'self'{} 'wasm-unsafe-eval'; img-src 'self' data: blob:; media-src 'self' blob:; style-src 'self' 'unsafe-inline'; font-src 'self' data:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'", bootstrap.unwrap_or_default());
+        let csp = format!("default-src 'self'; script-src 'self'{} 'wasm-unsafe-eval'; img-src 'self' data: blob:; media-src 'self' blob:; frame-src 'self' blob:; style-src 'self' 'unsafe-inline'; font-src 'self' data:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'", bootstrap.unwrap_or_default());
         Ok(Self {
             current,
             previous: BTreeMap::new(),
