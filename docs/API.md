@@ -47,7 +47,11 @@ Hub 页面先等待旧连接的终端解析队列排空，再请求 ticket，收
 
 `cwd` 查询设备目录，`list` 分页列出目录，`stat` 查询元数据，`read` 按字节偏移读取 Base64 编码的分块，`thumbnail` 和 `archive` 请求预览，`release` 释放选择且无响应。根目录用 `.` 表示。`list` 的分页偏移使用服务端返回值。
 
-可选命令 `gotty-play` 共用帧前缀，使用 `open`、`accept`、`ack`、`cancel` 控制传输。浏览器收到 `offer` 后要求用户确认，随后接收 `chunk`、`end` 或 `error`。Hub 无需文件 REST 接口。详见[文件浏览及联合验证](FILE_BROWSER.md)。
+当设备返回支持 `range` 的音视频 `stat` 时，Hub 附上随机 `relay`。浏览器用 `GET /api/v1/file?key=<relay>` 读取当前文件，支持单个字节范围、后缀范围和 HEAD，返回 200、206 或 416。需同一登录会话，代理应保留 Range 且禁用缓存和查询参数日志。Hub 通过原终端发送 `range`，每块重新检查授权，切换选择和断线会撤销地址。此接口不接受文件路径。
+
+`cwd` 会附加按账号和实例区分的收藏存储标识。新版设备在可写会话中默认开放 `mkdir`、`move`、`remove` 与 `begin/append/finish/abort`，权限由 GoTTY 校验。
+
+可选命令 `gotty-play` 共用帧前缀，使用 `open`、`accept`、`ack`、`cancel` 控制传输。浏览器收到 `offer` 后要求用户确认，随后接收 `chunk`、`end` 或 `error`。详见[文件浏览及联合验证](FILE_BROWSER.md)。
 
 ## 设备 WS
 

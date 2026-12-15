@@ -2,6 +2,7 @@ mod admin;
 mod api;
 mod assets;
 mod config;
+mod file_range;
 mod gateway;
 mod origin;
 mod security;
@@ -23,6 +24,7 @@ pub struct App {
     pub addresses: origin::Policy,
     pub assets: Arc<assets::Store>,
     pub shutdown: shutdown::Shutdown,
+    pub files: file_range::Registry,
     pub devices: Arc<Mutex<HashMap<String, gateway::Device>>>,
     pub rates: Arc<Mutex<HashMap<String, (u64, u32)>>>,
     pub http: reqwest::Client,
@@ -126,6 +128,7 @@ async fn serve(
         addresses,
         assets,
         shutdown: shutdown.clone(),
+        files: Default::default(),
         devices: Default::default(),
         rates: Default::default(),
         http: reqwest::Client::builder()
@@ -187,6 +190,7 @@ async fn serve(
             "/api/v1/instances/:id/credentials/rotate",
             post(api::rotate),
         )
+        .route("/api/v1/file", get(file_range::serve))
         .route("/api/v1/instances/:id/terminal-tickets", post(api::ticket))
         .route(
             "/api/v1/terminal-connections/:id/ws",

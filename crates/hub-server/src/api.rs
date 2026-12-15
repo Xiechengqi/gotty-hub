@@ -601,6 +601,7 @@ mod tests {
             addresses: crate::origin::Policy::new(&crate::config::Config::default()).unwrap(),
             assets: std::sync::Arc::new(crate::assets::Store::embedded_for_tests()),
             shutdown: crate::shutdown::Shutdown::new(),
+            files: Default::default(),
             devices: Default::default(),
             rates: Default::default(),
             http: reqwest::Client::new(),

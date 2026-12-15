@@ -117,10 +117,16 @@ gotty --address 127.0.0.1 -w bash
 ```
 
 1. In Hub, click **Browse files** next to Upload in the upper-right terminal toolbar. Each tab or split pane uses its own instance. No shell setup is required.
-2. Click a folder to expand it or its chevron to enter it. After `cd`, click the house icon to follow the terminal directory. Nested SSH does not change the file host.
+2. In list view, click a folder to expand it or its chevron to enter it. After `cd`, click **Terminal directory** in the sidebar to follow the terminal directory. Nested SSH does not change the file host.
 3. Select a file, use Up/Down to move between files, Space for Quick Look and Escape to go back. On mobile, tap the back button to return to the list. Closing the panel restores focus to the original terminal.
 
-Zoom images, play audio and video, read text and Markdown, preview PDFs, inspect ZIP/TAR listings or download files. Media codecs and PDF support depend on the browser. Hub buffers audio and video over WebSocket before playback. The 512 MiB per-Blob limit also applies to downloads.
+Zoom images, play audio and video, read text and Markdown, preview PDFs, inspect ZIP/TAR listings or download files. Media codecs and PDF support depend on the browser. Upgrade Hub and GoTTY together to stream supported media using HTTP ranges. Older devices and buffered downloads retain a 512 MiB Blob limit.
+
+Use the toolbar to switch between icons, list, columns and gallery. Click a folder in columns to enter it or in list view to expand its tree. After minimizing, click the terminal folder button to restore the window. Right-click or open Actions to favorite a folder, copy paths or insert a quoted `cd` command for review before pressing Enter. Favorites and recent folders stay in the current browser tab.
+
+Use Command with 1–4 to switch views, ↑ to go up, ↓ to open, Shift-G to go to a folder, Shift-period to show hidden items, F to filter and I for info. Ctrl also works where the browser permits it.
+
+**Writable sessions allow file changes and deletion by default.** Users can create folders and upload files, plus rename and move items on Linux and macOS. Deletion requires confirmation and permanently removes files or empty directories. Uploads are limited to 512 MiB each and cannot overwrite existing files. With the default root `/`, Hub owners and operators can modify or delete system files where the GoTTY service account has permission. Restrict access with `--file-browser-root`. Set `--file-browser-delete=false` to disable deletion alone or `--file-browser-write=false` to disable all file browser writes.
 
 **Missing button?** Check that GoTTY allows writing and browsing, confirm you are an owner or operator and check that the Hub frontend is up to date. Operators can read system and hidden files accessible to the service account. Use `--file-browser-root "$PWD"` to restrict the directory or `--file-browser=false` to disable browsing. See [deployment and verification](docs/FILE_BROWSER.md) (Chinese).
 

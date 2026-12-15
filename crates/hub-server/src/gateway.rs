@@ -291,10 +291,18 @@ async fn browser(app: App, id: String, s: Session, mut socket: WebSocket) {
     let mut closure = (1011, "Terminal transport interrupted");
     let mut peer_close_code = None;
     let mut audio_bytes = 0usize;
+    let mut files = crate::file_range::Relay::default();
+    let scope = hash(&format!("{}:{}", s.user_id, id));
+    let browse = !asr && role != "observer" && device.capabilities["write"] == true;
     app.shutdown.until_stopped(async {
     loop {
         tokio::select! {
+             Some(read)=files.reads.recv(),if browse&&files.ready()=>{
+              if access(&app,&s,&id,version).await.is_none(){closure=(1008,"Authentication or instance access denied");break}
+              files.dispatch(read,&stream,&device.tx);
+             },
              _=check.tick()=>{
+              files.expire();
               if asr&&started.elapsed()>Duration::from_secs(120){closure=(1000,"Voice session time limit reached");break}
               if access(&app,&s,&id,version).await.is_none(){closure=(1008,"Authentication or instance access denied");break}
               if app.devices.lock().await.get(&id).map(|d|d.generation.clone())!=Some(device.generation.clone()){closure=(1013,"Instance offline");break}
@@ -304,7 +312,8 @@ async fn browser(app: App, id: String, s: Session, mut socket: WebSocket) {
               if last.elapsed()>Duration::from_secs(45){closure=(1001,"Heartbeat timed out");break}
               if tokio::time::timeout(Duration::from_secs(10),sink.send(Message::Ping(vec![]))).await.map(|v|v.is_err()).unwrap_or(true){break}
              },
-             message=rx.recv()=>{let Some(message)=message else{closure=(1000,"Instance stream closed");break};
+             message=rx.recv()=>{let Some(mut message)=message else{closure=(1000,"Instance stream closed");break};
+              if browse && files.intercept(&app,&s.key,&scope,&mut message).await{continue}
               let control_result=matches!(&message,Message::Text(text) if text.starts_with("{\"control_result\":"));
               if control_result&&access(&app,&s,&id,version).await.is_none(){closure=(1008,"Authentication or instance access denied");break}
               if tokio::time::timeout(Duration::from_secs(10),sink.send(message)).await.map(|v|v.is_err()).unwrap_or(true){break}},
@@ -327,6 +336,7 @@ async fn browser(app: App, id: String, s: Session, mut socket: WebSocket) {
                let writable=role!="observer"&&device.capabilities["write"]==true;
                if !b"1234567".contains(&kind){closure=(1008,"Terminal action not allowed");break}
                if !writable && !b"24".contains(&kind){closure=(1008,"Terminal action not allowed");break}
+               if browse&&kind==b'6'{files.control(&app,&t[1..]).await;}
                if kind==b'5' && (device.capabilities["paste"]!=true || t.len()>8193){closure=(1008,"Terminal action not allowed");break}
                // A bounded paste window can wait for queue space without
                // turning transient congestion into a disconnected session.
@@ -347,6 +357,7 @@ async fn browser(app: App, id: String, s: Session, mut socket: WebSocket) {
             }
     }
     }).await;
+    files.clear(&app).await;
     device.streams.lock().await.remove(&stream);
     if !app.shutdown.is_stopping() {
         let _ = device.tx.try_send(Frame::new("close", &stream, json!({})));
