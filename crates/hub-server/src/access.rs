@@ -126,9 +126,21 @@ mod tests {
             display_network(parse_network("::ffff:10.0.0.19/120").unwrap()),
             "10.0.0.0/24"
         );
-        assert_eq!(display_network(parse_network("192.168.1.1").unwrap()), "192.168.1.1");
-        assert_eq!(display_network(parse_network("2001:db8::1").unwrap()), "2001:db8::1");
-        for invalid in ["", "localhost", "192.168.1.0/33", "192.168.1.*", "192.168.1.1:8088"] {
+        assert_eq!(
+            display_network(parse_network("192.168.1.1").unwrap()),
+            "192.168.1.1"
+        );
+        assert_eq!(
+            display_network(parse_network("2001:db8::1").unwrap()),
+            "2001:db8::1"
+        );
+        for invalid in [
+            "",
+            "localhost",
+            "192.168.1.0/33",
+            "192.168.1.*",
+            "192.168.1.1:8088",
+        ] {
             assert!(parse_network(invalid).is_none(), "{invalid}");
         }
     }
@@ -149,7 +161,10 @@ mod tests {
                 created: 2,
             },
         ];
-        assert_eq!(match_user(&rules, "10.0.0.5".parse().unwrap()), Some("first"));
+        assert_eq!(
+            match_user(&rules, "10.0.0.5".parse().unwrap()),
+            Some("first")
+        );
         assert_eq!(match_user(&rules, "10.0.1.5".parse().unwrap()), None);
         assert_eq!(
             match_user(&rules, "::ffff:10.0.0.9".parse().unwrap()),

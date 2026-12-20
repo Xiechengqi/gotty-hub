@@ -342,8 +342,10 @@ mod tests {
     }
     #[test]
     fn client_ip_never_consults_forwarding_when_proxies_are_disabled() {
-        let mut config = config::Config::default();
-        config.trusted_proxies = Some(vec![]);
+        let config = config::Config {
+            trusted_proxies: Some(vec![]),
+            ..Default::default()
+        };
         let policy = Policy::new(&config).unwrap();
         assert_eq!(
             policy.client_ip(&xff("198.51.100.7"), peer("127.0.0.1")),

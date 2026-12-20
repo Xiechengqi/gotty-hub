@@ -105,7 +105,12 @@ pub async fn ip_rules_add(
     let cidr = v["cidr"].as_str().filter(|s| s.len() <= 64).ok_or(bad())?;
     let network = crate::access::parse_network(cidr)
         .ok_or(Error(StatusCode::BAD_REQUEST, "invalid_ip_rule"))?;
-    let name = username(v["username"].as_str().filter(|s| s.len() <= 64).ok_or(bad())?)?;
+    let name = username(
+        v["username"]
+            .as_str()
+            .filter(|s| s.len() <= 64)
+            .ok_or(bad())?,
+    )?;
     let exists: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM users WHERE username=?)")
         .bind(&name)
         .fetch_one(&app.db)
