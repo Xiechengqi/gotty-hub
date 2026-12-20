@@ -32,6 +32,7 @@ import {ShareManager, type Control} from './ShareManager';
 import {HubConnection} from './connection';
 import type {TerminalAdmission} from './admission';
 import {MobileKeys} from './MobileKeys';
+import {mobileSplitFit} from './mobileSplitFit';
 import type {TerminalKeyboardTarget} from './virtual-keyboard/keyboard-controller';
 import type {MobileKeyboardMode} from '../workspace/interactionSettings';
 import '@xterm/xterm/css/xterm.css';
@@ -39,14 +40,16 @@ import '@xterm/xterm/css/xterm.css';
 type Controller = {refresh: () => void; term: Xterm; viewport: ViewportFollow; measure: () => void; send: (data: string) => void; view: () => void; control: Control; upload: (file: File, signal: AbortSignal, progress: (value: UploadProgress) => void) => Promise<boolean>};
 type UploadState = UploadProgress & {file: File; status: 'uploading' | 'success' | 'sent' | 'error'; error?: string};
 export type TerminalActions = {refresh: () => void; restart: () => void; restartAvailable: boolean; canRestart: boolean};
-type Props = {onActions?: (id: string, actions: TerminalActions | undefined) => void; id: string; writable: boolean; visible: boolean; focused?: boolean; admission?: TerminalAdmission; locale: string; asr?: boolean; files?: boolean; owner?: boolean; controls?: boolean; settings?: TerminalSettings | null; instanceName?: string; onAppearance?: (value: Appearance) => void; focusRequest?: number; onFocusHandled?: (id: string, request: number) => void;
+type Props = {onActions?: (id: string, actions: TerminalActions | undefined) => void; id: string; writable: boolean; visible: boolean; compactSplit?: boolean; focused?: boolean; admission?: TerminalAdmission; locale: string; asr?: boolean; files?: boolean; owner?: boolean; controls?: boolean; settings?: TerminalSettings | null; instanceName?: string; onAppearance?: (value: Appearance) => void; focusRequest?: number; onFocusHandled?: (id: string, request: number) => void;
   mobileKeyboardMode?: MobileKeyboardMode; keyboardOpen?: boolean; onToggleKeyboard?: () => void; onSwitchKeyboardMode?: (mode: MobileKeyboardMode) => void; onKeyboardTarget?: (id: string, target: TerminalKeyboardTarget | undefined) => void};
 
-export function RealTerminal({id, writable, visible, focused, admission, locale, asr = false, files = false, owner = false, controls = false, settings, instanceName, onAppearance, focusRequest = 0, onFocusHandled, onActions, mobileKeyboardMode = 'system', keyboardOpen = false, onToggleKeyboard, onSwitchKeyboardMode, onKeyboardTarget}: Props) {
+export function RealTerminal({id, writable, visible, compactSplit = false, focused, admission, locale, asr = false, files = false, owner = false, controls = false, settings, instanceName, onAppearance, focusRequest = 0, onFocusHandled, onActions, mobileKeyboardMode = 'system', keyboardOpen = false, onToggleKeyboard, onSwitchKeyboardMode, onKeyboardTarget}: Props) {
   const host = useRef<HTMLDivElement>(null);
   const view = useRef(visible); view.current = visible;
+  const compact = useRef(compactSplit); compact.current = compactSplit;
   const selected = useRef(focused); selected.current = focused;
   const controller = useRef<Controller>(undefined);
+  useEffect(() => {controller.current?.measure();}, [compactSplit]);
   const [terminal,setTerminal]=useState<Xterm>();
   const inputTransform=useRef<((data:string)=>string)|null>(null);
   const setInputTransform=useCallback((value:((data:string)=>string)|null)=>{inputTransform.current=value;},[]);
@@ -142,6 +145,7 @@ export function RealTerminal({id, writable, visible, focused, admission, locale,
     const parsed = term.onWriteParsed(presentation.outputParsed);
     setTerminal(term);
     const element = host.current;
+    const splitFit = mobileSplitFit(term, fit, element);
     const media = writable ? new MediaController({
       terminal: term, container: element, send: json => mediaSender(json),
       notify: (msg, timeout) => showMessage(msg, timeout),
@@ -169,7 +173,7 @@ export function RealTerminal({id, writable, visible, focused, admission, locale,
     });
     let resize: (cols: number, rows: number) => void = () => {};
     let requestedSize: {cols: number; rows: number} | undefined;
-    let serverSize: {cols: number; rows: number} | undefined;
+    let serverSize: {cols: number; rows: number; desktop: boolean} | undefined;
     let bufferSize = 1024;
     let uploadAcknowledged = false;
     const filesAllowed = files;
@@ -185,7 +189,7 @@ export function RealTerminal({id, writable, visible, focused, admission, locale,
     };
     const readSize = () => {
       if (disposed || document.hidden || !view.current || !host.current?.clientWidth || !host.current?.clientHeight) return requestedSize;
-      const size = fit.proposeDimensions();
+      const size = splitFit.measure(compact.current && !!serverSize?.desktop);
       if (!size || !Number.isInteger(size.cols) || size.cols <= 0 || !Number.isInteger(size.rows) || size.rows <= 0) return requestedSize;
       presentation.measured(size.cols, size.rows);
       return size;
@@ -253,8 +257,12 @@ export function RealTerminal({id, writable, visible, focused, admission, locale,
           source: value.leaderDevice, pageVisible: value.leaderPageVisible, paneVisible: value.leaderPaneVisible, retained: value.leaderRetained});
         const {activeCols: cols, activeRows: rows} = value;
         if (Number.isInteger(cols) && cols > 0 && cols <= 4096 && Number.isInteger(rows) && rows > 0 && rows <= 4096) {
-          serverSize = {cols, rows};
+          const desktop = value.leaderDevice === 'desktop';
+          const refit = serverSize?.desktop !== desktop || term.cols !== cols;
+          serverSize = {cols, rows, desktop};
+          if (term.cols !== cols) splitFit.reset();
           if (term.cols !== cols || term.rows !== rows) viewport.changeLayout(() => term.resize(cols, rows));
+          if (compact.current && refit) readSize();
         }
         presentation.geometry(value);
       },

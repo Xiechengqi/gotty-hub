@@ -129,7 +129,8 @@ function installInspection() {
   if (process.env.WORKSPACE_SUITE === 'split') preferences.workspace = {schemaVersion:3, opened:ids,
     order:ids, active:ids[0], groups:[{left:ids[10],right:ids[11],focused:'right',ratio:.7}]};
   await api('/me/preferences', preferences, 'PUT');
-  browser = await chromium.launch({headless: true, ...(process.env.CHROMIUM_EXECUTABLE ? {executablePath: process.env.CHROMIUM_EXECUTABLE} : {}), env:{...process.env,...(process.env.CHROMIUM_LIBRARY_PATH?{LD_LIBRARY_PATH:process.env.CHROMIUM_LIBRARY_PATH}:{}),...(process.env.CHROMIUM_FONTCONFIG?{FONTCONFIG_FILE:process.env.CHROMIUM_FONTCONFIG}:{})}, args: ['--no-sandbox', '--disable-dev-shm-usage', '--enable-unsafe-swiftshader']});
+  const launchOptions = {headless: true, ...(process.env.CHROMIUM_EXECUTABLE ? {executablePath: process.env.CHROMIUM_EXECUTABLE} : {}), env:{...process.env,...(process.env.CHROMIUM_LIBRARY_PATH?{LD_LIBRARY_PATH:process.env.CHROMIUM_LIBRARY_PATH}:{}),...(process.env.CHROMIUM_FONTCONFIG?{FONTCONFIG_FILE:process.env.CHROMIUM_FONTCONFIG}:{})}, args: ['--no-sandbox', '--disable-dev-shm-usage', '--enable-unsafe-swiftshader']};
+  browser = await chromium.launch(launchOptions);
   const context = await browser.newContext({viewport: {width: 1280, height: 800}});
   await context.addCookies([{name: 'hub_session', value: cookie.split('=')[1], url: hub}]);
   await context.addInitScript(installInspection);
@@ -147,7 +148,7 @@ function installInspection() {
   async function command(text) {await type(text); await page.keyboard.press('Enter');}
   await ready();
   if(process.env.WORKSPACE_SUITE==='mobile-width'){
-    await require('./mobile-width-regressions.cjs')({page,context,browser,hub,ids,devices,api,wait,sleep,report,installInspection,errors});
+    await require('./mobile-width-regressions.cjs')({page,context,browser,launchOptions,hub,ids,devices,api,wait,sleep,dir,report,installInspection,errors});
     assert.deepEqual(errors,[]);report('browserErrors',errors);return;
   }
   if(process.env.WORKSPACE_SUITE==='pane-zoom'){

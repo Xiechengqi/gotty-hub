@@ -25,12 +25,15 @@ module.exports = async function touchSwipeRegression({page: desktop, context, br
       for (let step = 1; step <= 5; step++) {await move(x + dx * step / 5, y + dy * step / 5); await sleep(16);}
       await end();
     }
-    async function noisyTap(id, dx, dy, hold = 40) {
+    async function noisyTap(id, dx, dy, duration = 0) {
       const bounds = await tab(id).boundingBox();
       const x = bounds.x + bounds.width / 2, y = bounds.y + bounds.height / 2;
-      await start(x, y); await sleep(16);
+      await start(x, y); const down = Date.now(); await sleep(16);
       await move(x + dx / 2, y + dy / 2); await sleep(16);
-      await move(x + dx, y + dy); await sleep(hold);
+      await move(x + dx, y + dy);
+      // CDP waits for frames during the moves. Count them toward the slow
+      // tap's duration so the gesture stays below the long-press threshold.
+      await sleep(Math.max(40, duration - (Date.now() - down)));
       await end();
     }
     await select(ids[0]);
@@ -46,6 +49,8 @@ module.exports = async function touchSwipeRegression({page: desktop, context, br
     assert.deepEqual(await order(), ids, 'tab strip swipe reordered tabs');
     await swipe(240, 22, 150); await sleep(120);
     assert.equal(await active(), ids[0], 'reverse tab strip swipe switched terminal');
+    // Stop the preceding swipe's inertia before measuring the tap targets.
+    await strip.evaluate(node => {node.scrollLeft = 0;});
     // Forgiving tap recovery covers realistic finger jitter and a slower tap
     // that still finishes well before the long-press sorting delay.
     await noisyTap(ids[1], -16, 6); await wait(async () => await active() === ids[1], 'jittered tap switches');
@@ -71,7 +76,12 @@ module.exports = async function touchSwipeRegression({page: desktop, context, br
     await swipe(280, 220, -160); assert.equal(await active(), ids[2], 'overflow edge switched tab');
     // Give the mobile page its own fitting grid for content-area navigation.
     await desktop.close(); await page.setViewportSize({width: 900, height: 700});
-    await wait(() => host().evaluate(node => node.scrollWidth <= node.clientWidth + 2), 'fitting touch terminal', 15000);
+    await wait(() => host().evaluate(node => {
+      const id = node.closest('.terminal-slot').dataset.instanceId;
+      const size = window.reviewSockets.find(s => s.readyState === 1 && s.url.includes(id))?.reviewResize;
+      return size?.viewportWidth === 900 && JSON.parse(node.dataset.terminalGeometry).columns === size.columns
+        && node.scrollWidth <= node.clientWidth + 2;
+    }), 'fitting touch terminal', 15000);
     const ordered = await order(), index = ordered.indexOf(ids[2]);
     await swipe(400, 220, -160); await wait(async () => await active() === ordered[index + 1], 'touch terminal-area next');
     await swipe(200, 220, 160); await wait(async () => await active() === ids[2], 'touch terminal-area back');
