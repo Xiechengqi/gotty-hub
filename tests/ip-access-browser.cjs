@@ -38,10 +38,20 @@ const step = name => console.error('[step]', name);
 
   // The forwarding layer annotates every request like nginx would; streaming
   // responses pipe through so the events channel keeps working.
+  let unavailableUntil = 0, disconnectEvents, streams = 0;
   const proxy = http.createServer((req, res) => {
+    if (Date.now() < unavailableUntil && req.url === '/api/v1/me') {
+      res.writeHead(502); res.end(); return;
+    }
     const upstream = http.request({host: '127.0.0.1', port: hp, path: req.url, method: req.method,
       headers: {...req.headers, host: `127.0.0.1:${pp}`, 'x-forwarded-for': '127.0.0.1'}}, up => {
       res.writeHead(up.statusCode, up.headers); up.pipe(res);
+      if (req.url === '/api/v1/events') {
+        streams++;
+        disconnectEvents = () => {unavailableUntil = Date.now() + 1000; res.end(); up.destroy();};
+        up.on('end', () => {unavailableUntil = Date.now() + 1800;});
+        res.on('close', () => up.destroy());
+      }
     });
     upstream.on('error', () => res.destroy());
     req.pipe(upstream);
@@ -60,6 +70,15 @@ const step = name => console.error('[step]', name);
   try {
     const context = await browser.newContext();
     const page = await context.newPage();
+    let loads = 0, loginShown = false;
+    page.on('domcontentloaded', () => {loads++;});
+    await page.exposeFunction('recordLogin', () => {loginShown = true;});
+    await page.addInitScript(() => {
+      localStorage.setItem('gotty-hub.locale','zh-CN');
+      new MutationObserver(() => {
+        if(document.querySelector('.auth-overlay')) window.recordLogin();
+      }).observe(document,{subtree:true,childList:true});
+    });
     const me = () => page.evaluate(async () => (await fetch('/api/v1/me')).status);
     const modalVisible = () => page.evaluate(() => !!document.querySelector('.auth-overlay'));
 
@@ -69,6 +88,27 @@ const step = name => console.error('[step]', name);
     step('boot goto done');
     await wait(async () => (await me()) === 200 && !(await modalVisible()), 'passwordless entry without a login modal');
     step('passwordless entry confirmed');
+
+    await wait(() => streams === 1, 'event stream');
+    disconnectEvents();
+    await wait(() => streams === 2, 'reconnect after proxy outage');
+    assert.equal(loads,1,'transient interruption reloaded the page');
+    assert(!loginShown,'transient interruption displayed a login window');
+
+    // Restart through the actual console. A reverse proxy can keep serving
+    // 502s after exec, even when the new process already accepts connections.
+    const boot = () => page.evaluate(async () => (await (await fetch('/api/v1/me')).json()).boot_id);
+    const previous = await boot();
+    assert(previous);
+    const click = name => page.getByRole('button',{name,exact:true}).click({timeout:8000});
+    await click('设置'); await click('控制台'); await click('升级与重启');
+    await click('重启系统'); await click('确认');
+    await wait(async () => loads === 2 && await me() === 200 && await boot() !== previous, 'automatic refresh after restart');
+    await sleep(1800);
+    assert.equal(loads,2,'reloaded exactly once');
+    assert(!loginShown,'restart displayed a login window');
+    assert(!await modalVisible());
+    step('restart refreshed the passwordless workspace');
 
     // A direct-loopback browser (no forwarding proxy) resolves no client
     // address, so even though a rule covers 127.0.0.1 the modal appears;
@@ -87,6 +127,7 @@ const step = name => console.error('[step]', name);
       const account = await (await fetch('/api/v1/me')).json();
       await fetch('/api/v1/auth/logout', {method: 'POST', headers: {'content-type': 'application/json', 'x-csrf-token': account.csrf}, body: '{}'});
     });
+    await wait(async () => modalVisible(), 'session revocation opens login without reload');
     await page.reload({waitUntil: "load"});
     step('reload done');
     await wait(async () => modalVisible(), 'login modal after sign-out');
@@ -99,6 +140,7 @@ const step = name => console.error('[step]', name);
     await wait(async () => !(await modalVisible()), 'modal closes after manual entry');
     console.log('PASS browser boot auto-login, direct-loopback fail-closed modal, sign-out suppression and manual passwordless re-entry');
   } finally {
+    proxy.close();
     await browser.close();
   }
 })().catch(error => {console.error(error); process.exitCode = 1;})

@@ -1,5 +1,9 @@
 use crate::{security::*, App};
-use axum::{extract::State, http::HeaderMap, Json};
+use axum::{
+    extract::{Query, State},
+    http::HeaderMap,
+    Json,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -223,19 +227,93 @@ fn asset_name() -> anyhow::Result<String> {
     );
     Ok(format!("gotty-hub-linux-{arch}"))
 }
-async fn release(app: &App) -> anyhow::Result<Value> {
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq)]
+#[serde(rename_all = "snake_case")]
+enum Source {
+    // Preserve the existing fallback chain for clients that send no settings.
+    #[default]
+    Auto,
+    Direct,
+    Sina,
+    Custom,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct UpgradeOptions {
+    #[serde(default)]
+    source: Source,
+    github_proxy_base_url: Option<String>,
+}
+
+impl UpgradeOptions {
+    fn validate(&mut self) -> Result<()> {
+        let invalid = || Error(axum::http::StatusCode::BAD_REQUEST, "invalid_github_proxy");
+        if self.source != Source::Custom {
+            return if self.github_proxy_base_url.is_none() {
+                Ok(())
+            } else {
+                Err(invalid())
+            };
+        }
+        let raw = self
+            .github_proxy_base_url
+            .as_deref()
+            .ok_or_else(invalid)?
+            .trim();
+        let (scheme, rest) = raw.split_once("://").ok_or_else(invalid)?;
+        let authority = rest.split('/').next().unwrap_or_default();
+        if !scheme.eq_ignore_ascii_case("https")
+            || authority.is_empty()
+            || authority.contains('@')
+            || raw.len() > 2048
+            || raw.contains('\\')
+            || raw.chars().any(|c| c.is_control() || c.is_whitespace())
+        {
+            return Err(invalid());
+        }
+        let url = reqwest::Url::parse(raw).map_err(|_| invalid())?;
+        if url.host_str().is_none()
+            || url.query().is_some()
+            || url.fragment().is_some()
+            || url.as_str().len() > 2048
+        {
+            return Err(invalid());
+        }
+        self.github_proxy_base_url = Some(format!("{}/", url.as_str().trim_end_matches('/')));
+        Ok(())
+    }
+
+    fn binaries(&self, url: &str) -> Vec<String> {
+        match self.source {
+            Source::Auto => candidates(url, Source::Auto),
+            Source::Direct => vec![url.to_owned()],
+            Source::Sina => vec![mirrored(url, PROXIES[0])],
+            Source::Custom => self
+                .github_proxy_base_url
+                .iter()
+                .map(|p| mirrored(url, p))
+                .collect(),
+        }
+    }
+}
+
+async fn release(app: &App, source: Source) -> anyhow::Result<Value> {
     let api = format!("https://api.github.com/repos/{REPO}/releases/latest");
     // API JSON first, then the public redirect, each through the mirror chain.
     let mut last = None;
-    for candidate in candidates(&api) {
+    for candidate in candidates(&api, source) {
         match get(app, &candidate, PROBE).await {
             Ok(response)
                 if response.status().is_success()
                     && response.content_length().unwrap_or(0) < 2 * 1024 * 1024 =>
             {
                 // A mirror can return 200 with a non-JSON error page; keep trying.
-                match response.json().await {
-                    Ok(value) => return Ok(value),
+                match response.json::<Value>().await {
+                    Ok(value) if value["tag_name"].is_string() && value["assets"].is_array() => {
+                        return Ok(value)
+                    }
+                    Ok(_) => last = Some(anyhow::anyhow!("invalid release metadata")),
                     Err(error) => last = Some(error.into()),
                 }
             }
@@ -245,7 +323,7 @@ async fn release(app: &App) -> anyhow::Result<Value> {
     }
     // Public release redirects work even when an unauthenticated shared IP exhausts API quota.
     let latest = format!("https://github.com/{REPO}/releases/latest");
-    for candidate in candidates(&latest) {
+    for candidate in candidates(&latest, source) {
         let response = match get(app, &candidate, PROBE).await {
             Ok(response) if response.status().is_success() => response,
             Ok(response) => {
@@ -269,9 +347,13 @@ async fn release(app: &App) -> anyhow::Result<Value> {
     }
     Err(last.unwrap_or_else(|| anyhow::anyhow!("release metadata unavailable")))
 }
-pub async fn version(State(app): State<App>, h: HeaderMap) -> Result<Json<Value>> {
+pub async fn version(
+    State(app): State<App>,
+    h: HeaderMap,
+    Query(options): Query<UpgradeOptions>,
+) -> Result<Json<Value>> {
     require(&app, &h).await?;
-    let release = release(&app)
+    let release = release(&app, options.source)
         .await
         .map_err(|_| Error(axum::http::StatusCode::BAD_GATEWAY, "release_unavailable"))?;
     Ok(Json(
@@ -289,8 +371,14 @@ async fn set_update(app: &App, change: impl FnOnce(&mut Update)) {
         let _ = crate::config::save(&app.admin.runtime.home.join("upgrade.json"), &data);
     }
 }
-pub async fn upgrade(State(app): State<App>, h: HeaderMap) -> Result<Json<Value>> {
+pub async fn upgrade(
+    State(app): State<App>,
+    h: HeaderMap,
+    body: Option<Json<UpgradeOptions>>,
+) -> Result<Json<Value>> {
     let s = require(&app, &h).await?;
+    let mut options = body.map(|Json(options)| options).unwrap_or_default();
+    options.validate()?;
     if app.shutdown.is_stopping() {
         return Err(Error(
             axum::http::StatusCode::SERVICE_UNAVAILABLE,
@@ -312,7 +400,7 @@ pub async fn upgrade(State(app): State<App>, h: HeaderMap) -> Result<Json<Value>
     app.shutdown.tasks().spawn({
         let app = app.clone();
         async move {
-            match app.shutdown.until_stopped(install(&app)).await {
+            match app.shutdown.until_stopped(install(&app, &options)).await {
                 Some(Ok(())) => {
                     set_update(&app, |s| s.stage = "restarting".into()).await;
                     schedule_restart(&app)
@@ -350,8 +438,15 @@ const DOWNLOAD: std::time::Duration = std::time::Duration::from_secs(300);
 fn mirrored(url: &str, proxy: &str) -> String {
     format!("{proxy}{url}")
 }
-fn candidates(url: &str) -> impl Iterator<Item = String> + '_ {
-    std::iter::once(url.to_string()).chain(PROXIES.iter().map(|proxy| mirrored(url, proxy)))
+// Custom download endpoints never supply release metadata or checksums.
+fn candidates(url: &str, source: Source) -> Vec<String> {
+    match source {
+        Source::Direct => vec![url.to_owned()],
+        Source::Sina => vec![mirrored(url, PROXIES[0]), url.to_owned()],
+        Source::Auto | Source::Custom => std::iter::once(url.to_string())
+            .chain(PROXIES.iter().map(|proxy| mirrored(url, proxy)))
+            .collect(),
+    }
 }
 fn source_label(url: &str) -> String {
     if url.starts_with("https://github.com/") || url.starts_with("https://api.github.com/") {
@@ -372,31 +467,56 @@ fn release_tag(path: &str) -> Option<&str> {
 }
 // Asset URLs must be the canonical GitHub path, either directly or behind one
 // of the two mirrors. Mirrors prepend their own prefix and keep the rest.
-fn download_url(value: &str) -> anyhow::Result<reqwest::Url> {
-    let url = reqwest::Url::parse(value)?;
+fn download_url(raw: &str) -> anyhow::Result<String> {
+    let direct = PROXIES
+        .iter()
+        .find_map(|p| raw.strip_prefix(p))
+        .unwrap_or(raw);
+    let url = reqwest::Url::parse(direct)?;
     anyhow::ensure!(
-        url.scheme() == "https" && url.username().is_empty() && url.password().is_none(),
+        direct.starts_with("https://github.com/")
+            && url.host_str() == Some("github.com")
+            && url
+                .path()
+                .starts_with(&format!("/{REPO}/releases/download/"))
+            && url.query().is_none()
+            && url.fragment().is_none(),
         "invalid release asset URL"
     );
-    let host = url.host_str().unwrap_or("");
-    let canonical = format!("/{REPO}/releases/download/");
-    let path = match host {
-        "github.com" => url.path(),
-        "sina.dev" => url
-            .path()
-            .strip_prefix("/https://github.com")
-            .ok_or_else(|| anyhow::anyhow!("invalid release asset URL"))?,
-        "httptunnel.top" => url
-            .path()
-            .strip_prefix("/gh/https://github.com")
-            .ok_or_else(|| anyhow::anyhow!("invalid release asset URL"))?,
-        _ => anyhow::bail!("invalid release asset URL"),
-    };
-    anyhow::ensure!(path.starts_with(&canonical), "invalid release asset URL");
-    Ok(url)
+    Ok(url.to_string())
 }
 fn fetch_client(total: std::time::Duration) -> anyhow::Result<reqwest::Client> {
     Ok(reqwest::Client::builder()
+        .https_only(true)
+        .referer(false)
+        .redirect(reqwest::redirect::Policy::custom(|attempt| {
+            let next = attempt.url();
+            let same_origin = attempt
+                .previous()
+                .first()
+                .is_some_and(|start| start.origin() == next.origin());
+            let github = next.port_or_known_default() == Some(443)
+                && matches!(
+                    next.host_str(),
+                    Some(
+                        "github.com"
+                            | "api.github.com"
+                            | "release-assets.githubusercontent.com"
+                            | "objects.githubusercontent.com"
+                            | "github-releases.githubusercontent.com"
+                    )
+                );
+            if attempt.previous().len() <= 5
+                && next.scheme() == "https"
+                && next.username().is_empty()
+                && next.password().is_none()
+                && (same_origin || github)
+            {
+                attempt.follow()
+            } else {
+                attempt.error("release redirect refused")
+            }
+        }))
         .connect_timeout(PROBE)
         .timeout(total)
         .build()?)
@@ -433,10 +553,17 @@ async fn get(
     url: &str,
     total: std::time::Duration,
 ) -> anyhow::Result<reqwest::Response> {
+    anyhow::ensure!(allowed_fetch(url), "invalid release asset URL");
+    fetch(app, url, total).await
+}
+async fn fetch(
+    app: &App,
+    url: &str,
+    total: std::time::Duration,
+) -> anyhow::Result<reqwest::Response> {
     if app.shutdown.is_stopping() {
         anyhow::bail!("upgrade interrupted by shutdown");
     }
-    anyhow::ensure!(allowed_fetch(url), "invalid release asset URL");
     Ok(fetch_client(total)?
         .get(url)
         .header("User-Agent", "gotty-hub")
@@ -454,11 +581,10 @@ fn checksum(text: &str, name: &str) -> anyhow::Result<String> {
     );
     Ok(fields[0].to_lowercase())
 }
-// Small text fetch (checksums) with the three-level fallback: direct, then
-// each mirror. A bad body is that source's failure, not the end of the upgrade.
-async fn get_text(app: &App, url: &str, limit: u64) -> anyhow::Result<String> {
+async fn get_checksum(app: &App, url: &str, source: Source, name: &str) -> anyhow::Result<String> {
+    let limit = 4096;
     let mut last = None;
-    for candidate in candidates(url) {
+    for candidate in candidates(url, source) {
         let response = match get(app, &candidate, PROBE).await {
             Ok(response) if response.status().is_success() => response,
             Ok(response) => {
@@ -485,17 +611,20 @@ async fn get_text(app: &App, url: &str, limit: u64) -> anyhow::Result<String> {
                 continue;
             }
         };
-        match String::from_utf8(body.to_vec()) {
-            Ok(text) => return Ok(text.trim().to_string()),
-            Err(error) => last = Some(error.into()),
+        match std::str::from_utf8(&body)
+            .map_err(anyhow::Error::from)
+            .and_then(|text| checksum(text, name))
+        {
+            Ok(hash) => return Ok(hash),
+            Err(error) => last = Some(error),
         }
     }
     Err(last.unwrap_or_else(|| anyhow::anyhow!("unreachable")))
 }
 // Stream a release asset to `staging`, verifying size and sha256 as it goes.
-// Tries direct first, then each mirror; the last error wins.
 async fn get_binary(
     app: &App,
+    options: &UpgradeOptions,
     url: &str,
     staging: &std::path::Path,
     expected: &str,
@@ -504,8 +633,8 @@ async fn get_binary(
     use sha2::{Digest, Sha256};
     use tokio::io::AsyncWriteExt;
     let mut last = None;
-    for candidate in candidates(url) {
-        let response = match get(app, &candidate, DOWNLOAD).await {
+    for candidate in options.binaries(url) {
+        let response = match fetch(app, &candidate, DOWNLOAD).await {
             Ok(response) if response.status().is_success() => response,
             Ok(response) => {
                 last = Some(anyhow::anyhow!("HTTP {}", response.status()));
@@ -572,9 +701,9 @@ async fn get_binary(
     }
     Err(last.unwrap_or_else(|| anyhow::anyhow!("unreachable")))
 }
-async fn install(app: &App) -> anyhow::Result<()> {
+async fn install(app: &App, options: &UpgradeOptions) -> anyhow::Result<()> {
     let name = asset_name()?;
-    let release = release(app).await?;
+    let release = release(app, options.source).await?;
     let assets = release["assets"]
         .as_array()
         .ok_or_else(|| anyhow::anyhow!("missing release assets"))?;
@@ -584,15 +713,25 @@ async fn install(app: &App) -> anyhow::Result<()> {
             .find(|a| a["name"] == name)
             .and_then(|a| a["browser_download_url"].as_str())
             .ok_or_else(|| anyhow::anyhow!("release asset missing"))?;
-        // Validate the direct URL now; mirrors are derived later.
-        download_url(raw)?;
-        Ok(raw.to_string())
+        // Derive the selected route from a canonical asset, even if a
+        // built-in mirror rewrote the URL in its JSON response.
+        download_url(raw)
     };
     let hash_url = find(&format!("{name}.sha256"))?;
     let binary_url = find(&name)?;
-    // Try direct, then each mirror; an 8s probe bounds the direct attempt.
-    let expected = get_text(app, hash_url.as_str(), 4096).await?;
-    let expected = checksum(&expected, &name)?;
+    let expected = get_checksum(app, &hash_url, options.source, &name).await?;
+    // The moving latest tag can briefly serve different builds through different caches.
+    if let Some(digest) = assets
+        .iter()
+        .find(|a| a["name"] == name)
+        .and_then(|a| a["digest"].as_str())
+        .and_then(|d| d.strip_prefix("sha256:"))
+    {
+        anyhow::ensure!(
+            expected.eq_ignore_ascii_case(digest),
+            "release metadata and checksum disagree"
+        );
+    }
     let directory = app.admin.runtime.home.join("updates");
     crate::config::private_dir(&directory)?;
     let current = app.admin.executable.clone();
@@ -605,7 +744,7 @@ async fn install(app: &App) -> anyhow::Result<()> {
         })
         .await;
         let _staging_guard = StagingFile(staging.clone());
-        let total = get_binary(app, binary_url.as_str(), &staging, &expected).await?;
+        let total = get_binary(app, options, binary_url.as_str(), &staging, &expected).await?;
         set_update(app, |s| s.total = total).await;
         let probe = tokio::time::timeout(
             std::time::Duration::from_secs(10),
@@ -727,6 +866,50 @@ mod tests {
         assert!(supported_release("gotty-hub invalid").is_err());
     }
     #[test]
+    fn explicit_upgrade_sources() {
+        let asset = "https://github.com/Xiechengqi/gotty-hub/releases/download/latest/app";
+        let sina = mirrored(asset, PROXIES[0]);
+        let direct = download_url(&sina).unwrap();
+        assert_eq!(direct, asset);
+        assert!(download_url("https://untrusted.test/https://github.com/Xiechengqi/gotty-hub/releases/download/latest/app").is_err());
+        let mut options: UpgradeOptions =
+            serde_json::from_value(json!({"source":"direct"})).unwrap();
+        assert!(options.validate().is_ok());
+        assert_eq!(options.binaries(&direct), [asset]);
+        assert_eq!(candidates(asset, options.source), [asset]);
+        options.source = Source::Sina;
+        assert_eq!(options.binaries(&direct), [sina.as_str()]);
+        assert_eq!(candidates(asset, options.source), [sina.as_str(), asset]);
+        options.source = Source::Custom;
+        assert!(options.validate().is_err());
+        for prefix in [
+            "",
+            "http://example.com",
+            "https:///example.com",
+            "https://user:pw@example.com",
+            "https://@example.com",
+            "https://example.com/?token",
+            "https://example.com/#fragment",
+            "https://example.com/a b",
+            r"https://example.com\@other.test",
+        ] {
+            options.github_proxy_base_url = Some(prefix.into());
+            assert!(options.validate().is_err(), "{prefix}");
+        }
+        options.github_proxy_base_url = Some(" https://Mirror.example.com/gh/// ".into());
+        assert!(options.validate().is_ok());
+        assert_eq!(
+            options.binaries(asset),
+            [format!("https://mirror.example.com/gh/{asset}")]
+        );
+        assert_eq!(
+            candidates(asset, options.source),
+            candidates(asset, Source::Auto)
+        );
+        options.source = Source::Direct;
+        assert!(options.validate().is_err());
+    }
+    #[test]
     fn trusted_urls_and_checksums() {
         assert!(download_url(
             "https://github.com/Xiechengqi/gotty-hub/releases/download/v1/gotty-hub-linux-amd64"
@@ -789,9 +972,7 @@ mod tests {
         // Fallback order: direct, then the two mirrors in order.
         let direct =
             "https://github.com/Xiechengqi/gotty-hub/releases/download/v1/gotty-hub-linux-amd64";
-        let order: Vec<_> = std::iter::once(direct.to_string())
-            .chain(PROXIES.iter().map(|p| mirrored(direct, p)))
-            .collect();
+        let order = UpgradeOptions::default().binaries(direct);
         assert_eq!(order[0], direct);
         assert_eq!(
             order[1],

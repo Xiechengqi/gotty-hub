@@ -1,4 +1,4 @@
-export type Account={id:string;username:string;csrf:string;hub_address:string;is_admin?:boolean};
+export type Account={id:string;username:string;csrf:string;hub_address:string;is_admin?:boolean;boot_id?:string};
 let csrf='';
 export function useAccount(value:Account|null){csrf=value?.csrf??''}
 export class APIError extends Error {constructor(public status:number,public code:string){super(code);}}

@@ -53,6 +53,31 @@ it('opens the console for administrators',async()=>{
   expect(calls.some(call=>call.path==='/admin/dashboard')).toBe(true);
   await close();
 });
+it('uses the selected GitHub upgrade route and keeps restart independent',async()=>{
+  await choose('控制台');
+  const click=async(name:string)=>{await act(async()=>button(name)!.click())};
+  await click('升级与重启');
+  await act(async()=>document.querySelector<HTMLElement>('details summary')!.click());
+  const source=document.querySelector<HTMLSelectElement>('#upgrade-source')!;
+  const select=async(value:string)=>{await act(async()=>{source.value=value;source.dispatchEvent(new Event('change',{bubbles:true}));})};
+  expect(source.selectedOptions[0].textContent).toBe('https://sina.dev');
+  await click('检查更新');
+  expect(calls.some(call=>call.path==='/admin/version?source=sina')).toBe(true);
+  await click('升级系统');await click('确认');
+  await select('direct');
+  await click('升级系统');await click('确认');
+  await select('custom');
+  await type('HTTPS 代理前缀','https://user:password@example.com');
+  expect(button('升级系统')!.disabled).toBe(true);
+  await click('重启系统');await click('确认');
+  expect(calls.some(call=>call.path==='/admin/restart'&&JSON.stringify(call.body)==='{}')).toBe(true);
+  await type('HTTPS 代理前缀','https://mirror.example/gh/');
+  await click('升级系统');await click('确认');
+  expect(calls.filter(call=>call.path==='/admin/upgrade'&&call.body).map(call=>call.body)).toEqual([
+    {source:'sina'},{source:'direct'},{source:'custom',github_proxy_base_url:'https://mirror.example/gh'},
+  ]);
+  await close();
+});
 it('validates and saves a new password in its own dialog',async()=>{
   await choose('修改密码');
   expect(dialog('为当前账号设置新的登录密码'),'password dialog').toBeDefined();

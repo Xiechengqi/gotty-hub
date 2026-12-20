@@ -5,6 +5,9 @@ const {assert,fs,hub,sleep,api,login}=require('./client.cjs');
  const other=await login('non-admin');assert.equal((await api(other,'/me')).data.is_admin,false);
  for(const path of ['/admin/dashboard','/admin/logs','/admin/version','/admin/upgrade'])assert.equal((await api(other,path)).status,403,path);
  for(const path of ['/admin/restart','/admin/upgrade'])assert.equal((await api(other,path,{})).status,403,path);
+ const invalid=await api(owner,'/admin/upgrade',{source:'custom',github_proxy_base_url:'http://invalid.example'});
+ assert.equal(invalid.status,400);assert.equal(invalid.data.error,'invalid_github_proxy');
+ assert.equal((await api(owner,'/admin/upgrade')).data.active,false);
  const stats=await api(owner,'/admin/dashboard');assert.equal(stats.status,200);assert(stats.data.users>=2&&stats.data.online===1);
  const logs=await api(owner,'/admin/logs');assert.equal(logs.status,200);assert(!logs.data.text.includes(process.env.HUB_PASSWORD));assert(logs.data.text.length<=140000);
  // Simulate an installed update: Linux /proc/self/exe now references a deleted inode.

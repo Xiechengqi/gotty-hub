@@ -197,7 +197,7 @@ Trusted-proxy precedence is `--trusted-proxies` > `HUB_TRUSTED_PROXIES` > the co
 Sign in as `admin`, open Settings at the right of the navigation bar, and choose Console:
 
 - **Statistics**: users, registered / online / offline instances, active sessions, uptime, version, and commit.
-- **Upgrade / restart**: check this repository's `latest` Release, verify SHA256, back up the binary and database, then replace and restart.
+- **Upgrade / restart**: check this repository's `latest` Release, verify SHA256, back up the binary and database, then replace and restart. Under **Advanced settings → GitHub Proxy**, choose the default `https://sina.dev`, direct GitHub access, or a custom HTTPS prefix. Custom proxies download only the binary. Version and checksum data still come from GitHub or the built-in mirrors. Signed-in workspaces refresh automatically after an upgrade or restart. Brief network interruptions only trigger reconnection.
 - **Logs**: view the tail of the current log with automatic refresh. Logs exclude passwords, cookies, device secrets, and terminal payloads.
 
 Foreground Ctrl-C / SIGTERM and administrator restarts use the same shutdown flow, closing SSE / WebSocket connections while preserving user sessions, device bindings, and remote PTYs. Connections have a 3-second drain budget and total shutdown is bounded to 5 seconds. A second exit signal forces immediate termination.

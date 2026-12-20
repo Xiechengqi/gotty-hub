@@ -212,7 +212,11 @@ pub async fn guard(State(app): State<App>, request: Request, next: Next) -> Resp
     response
 }
 pub fn account(s: &Session, origin: &str) -> Value {
-    json!({"id":s.user_id,"username":s.username,"csrf":s.csrf,"hub_address":origin,"is_admin":s.is_admin})
+    // A restart can exec the same revision with the same PID and sessions.
+    // This identifier lives only for the lifetime of this server process.
+    static BOOT_ID: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    json!({"id":s.user_id,"username":s.username,"csrf":s.csrf,"hub_address":origin,
+        "is_admin":s.is_admin,"boot_id":BOOT_ID.get_or_init(token)})
 }
 pub fn session_cookie_header(origin: &str, value: &str) -> axum::http::HeaderValue {
     format!(

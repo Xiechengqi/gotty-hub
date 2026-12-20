@@ -12,6 +12,7 @@ import { initialLocale, translate, type MessageKey } from './i18n';
 import '@/styles/globals.css';
 import './app.css';
 import {api,APIError,useAccount,type Account} from './api';
+import {restoreSession} from './session';
 import {AdminPanel} from './Admin';
 import {type SettingsAction} from './SettingsMenu';
 import {errorText} from './errors';
@@ -129,27 +130,17 @@ function App() {
     activeAccount.current=value?.id??null;useAccount(value);setAccount(value);setAuthLoading(false);
   }
   function fail(error:unknown){setApiError(errorText(error instanceof Error?error.message:String(error),locale))}
-  async function reenter(){
-    try{const value=await api<Account>('/me');acceptAccount(value);return true}catch{/* no session yet */}
-    try{
-      const value=await api<Account>('/auth/auto-login',{manual:false});
-      acceptAccount(value);return true;
-    }catch(error){
-      if(error instanceof APIError&&error.code==='auto_login_suppressed')setIpLogin(true);
-      return false;
-    }
+  function requireLogin(suppressed:boolean){
+    acceptAccount(null);setIpLogin(suppressed);setAdminOpen(false);setPanel('login');
   }
   useEffect(()=>{
-    if(preview)return;
-    let cancelled=false;
-    (async()=>{
-      if(!(await reenter())&&!cancelled){setAuthLoading(false);setPanel('login')}
-    })();
-    return()=>{cancelled=true};
+    if(!preview)return restoreSession(acceptAccount,requireLogin);
   },[]);
   useEffect(()=>{
     if(preview||!account)return;
-    const events=new EventSource('/api/v1/events');
+    let events:EventSource;
+    let cancelRecovery:(()=>void)|undefined;
+    let reconnect:ReturnType<typeof setTimeout>|undefined;
     let ready=false,disposed=false,revision=0;
     let latestRows:Instance[]|undefined;
     const update=(rows:Instance[])=>{
@@ -167,7 +158,7 @@ function App() {
       ready=true;setPreferencesLoaded(true);requestTerminalFocus(active);
       workspaceSync.sync(revision);
     }).catch(error=>{if(!disposed)fail(error)});
-    events.addEventListener('instances',event=>{
+    const onInstances=(event:Event)=>{
       try{
         latestRows=JSON.parse((event as MessageEvent).data) as Instance[];
         if(ready){
@@ -176,20 +167,34 @@ function App() {
           if(previous!==workspaceRef.current.view.active)requestTerminalFocus(workspaceRef.current.view.active);
         }
       }catch(error){fail(error)}
-    });
-    events.addEventListener('workspace',event=>{
+    };
+    const onWorkspace=(event:Event)=>{
       revision=Number((event as MessageEvent).data);
       if(ready&&Number.isSafeInteger(revision))workspaceSync.sync(revision);
-    });
-    events.onerror=()=>{if(!disposed)api('/me').catch(async()=>{
-      if(disposed)return;
-      if(await reenter())return;
-      acceptAccount(null);setPanel('login');
-    })};
+    };
+    const connect=()=>{
+      events=new EventSource('/api/v1/events');
+      events.addEventListener('instances',onInstances);
+      events.addEventListener('workspace',onWorkspace);
+      events.onerror=()=>{
+        // A proxy error can permanently close EventSource. Own the retry so
+        // only one session check or event stream is active at a time.
+        if(disposed)return;
+        events.close();
+        reconnect=setTimeout(()=>{
+          cancelRecovery=restoreSession(value=>{
+            if(value.boot_id!==account.boot_id){location.reload();return}
+            if(value.csrf!==account.csrf||value.id!==account.id)acceptAccount(value);
+            if(value.id===account.id)connect();
+          },requireLogin);
+        },500);
+      };
+    };
+    connect();
     window.addEventListener('online',retry);
     window.addEventListener('focus',retry);
     return()=>{
-      disposed=true;events.close();setPreferencesLoaded(false);
+      disposed=true;events.close();cancelRecovery?.();clearTimeout(reconnect);setPreferencesLoaded(false);
       window.removeEventListener('online',retry);window.removeEventListener('focus',retry);
     };
   },[account?.id]);
