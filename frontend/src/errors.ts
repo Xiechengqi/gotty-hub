@@ -6,6 +6,7 @@ export function errorText(code:string,locale:string):string{
  config_write_failed:['无法保存管理员密码，请检查服务器配置文件权限。','Unable to save the admin password. Check configuration permissions.'],
  registration_expired:['此设备注册已失效，请重新接入。','This device registration is no longer valid. Connect again.'],
  operation_active:["已有升级或重启操作正在执行。","An upgrade or restart is already running."],
+ upgrade_not_cancellable:['升级状态已变化，无法取消本次升级。','The upgrade status changed. This upgrade can no longer be cancelled.'],
  invalid_github_proxy:['请输入有效的 HTTPS 代理前缀，不能包含账号、密码、查询参数或片段。','Enter an HTTPS proxy prefix without credentials, query parameters or fragments.'],
  release_unavailable:["暂时无法获取 GitHub Release，请稍后重试。","GitHub release is unavailable. Please try again later."],
  invalid_request:['请求无效，请检查后重试。','Invalid request. Check the form and try again.'],

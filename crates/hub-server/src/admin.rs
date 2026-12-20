@@ -8,8 +8,14 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::sync::atomic::{AtomicBool, Ordering};
 use tokio::sync::Mutex;
+use tokio_util::sync::CancellationToken;
+
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub struct Update {
+    #[serde(default)]
+    id: String,
+    #[serde(skip)]
+    cancel: CancellationToken,
     pub active: bool,
     pub stage: String,
     pub target: String,
@@ -21,6 +27,73 @@ pub struct Update {
     pub source: String,
     pub error: Option<String>,
 }
+
+impl Update {
+    fn start() -> Self {
+        Self {
+            id: token(),
+            active: true,
+            stage: "checking".into(),
+            ..Default::default()
+        }
+    }
+
+    fn cancellable(&self) -> bool {
+        self.active
+            && !self.id.is_empty()
+            && !self.cancel.is_cancelled()
+            && matches!(
+                self.stage.as_str(),
+                "checking" | "downloading" | "verifying" | "backing_up"
+            )
+    }
+
+    fn snapshot(&self) -> Value {
+        let mut data = json!(self);
+        data["cancellable"] = json!(self.cancellable());
+        if self.active && self.cancel.is_cancelled() {
+            data["stage"] = json!("cancelling");
+        }
+        data
+    }
+
+    fn request_cancel(&self, id: &str) -> Result<()> {
+        // A delayed click from another tab must never cancel a later upgrade.
+        if id != self.id || !self.cancellable() {
+            return Err(Error(
+                axum::http::StatusCode::CONFLICT,
+                "upgrade_not_cancellable",
+            ));
+        }
+        self.cancel.cancel();
+        Ok(())
+    }
+
+    // Called under the same update lock as request_cancel. Once the files
+    // have been published, no request can report a successful cancellation.
+    fn replace(
+        &mut self,
+        current: &std::path::Path,
+        staging: StagingFile,
+        backup: StagingFile,
+        previous: StagingFile,
+    ) -> anyhow::Result<()> {
+        anyhow::ensure!(!self.cancel.is_cancelled(), "upgrade cancelled");
+        let timestamp = now();
+        let mut database = backup.0.with_file_name(format!("hub-{timestamp}.db"));
+        // Preserve the existing backup name without overwriting an earlier
+        // snapshot if two upgrades happen to finish in the same second.
+        if database.try_exists()? {
+            database.set_file_name(format!("hub-{timestamp}-{}.db", self.id));
+        }
+        std::fs::rename(&backup.0, database)?;
+        std::fs::rename(&previous.0, previous.0.with_file_name("previous.bin"))?;
+        std::fs::rename(&staging.0, current)?;
+        self.stage = "restarting".into();
+        Ok(())
+    }
+}
+
 pub struct Admin {
     pub runtime: crate::config::Runtime,
     pub executable: std::path::PathBuf,
@@ -438,14 +511,34 @@ pub async fn version(
 }
 pub async fn status(State(app): State<App>, h: HeaderMap) -> Result<Json<Value>> {
     require(&app, &h).await?;
-    Ok(Json(json!(*app.admin.update.lock().await)))
+    Ok(Json(app.admin.update.lock().await.snapshot()))
+}
+
+#[derive(Deserialize)]
+pub struct CancelUpgrade {
+    id: String,
+}
+
+pub async fn cancel_upgrade(
+    State(app): State<App>,
+    h: HeaderMap,
+    Json(request): Json<CancelUpgrade>,
+) -> Result<Json<Value>> {
+    let s = require(&app, &h).await?;
+    app.admin.update.lock().await.request_cancel(&request.id)?;
+    crate::api::audit(&app, &s.username, "system_upgrade_cancel", "").await;
+    Ok(Json(app.admin.update.lock().await.snapshot()))
+}
+
+fn persist_update(app: &App, state: &Update) {
+    if let Ok(data) = serde_json::to_vec(state) {
+        let _ = crate::config::save(&app.admin.runtime.home.join("upgrade.json"), &data);
+    }
 }
 async fn set_update(app: &App, change: impl FnOnce(&mut Update)) {
     let mut state = app.admin.update.lock().await;
     change(&mut state);
-    if let Ok(data) = serde_json::to_vec(&*state) {
-        let _ = crate::config::save(&app.admin.runtime.home.join("upgrade.json"), &data);
-    }
+    persist_update(app, &state);
 }
 pub async fn upgrade(
     State(app): State<App>,
@@ -458,6 +551,7 @@ pub async fn upgrade(
         .unwrap_or_default()
         .resolve(&app)
         .await?;
+    let mut state = app.admin.update.lock().await;
     if app.shutdown.is_stopping() {
         return Err(Error(
             axum::http::StatusCode::SERVICE_UNAVAILABLE,
@@ -467,45 +561,42 @@ pub async fn upgrade(
     if app.admin.operation.swap(true, Ordering::SeqCst) {
         return Err(Error(axum::http::StatusCode::CONFLICT, "operation_active"));
     }
-    set_update(&app, |s| {
-        *s = Update {
-            active: true,
-            stage: "checking".into(),
-            ..Default::default()
-        }
-    })
-    .await;
-    crate::api::audit(&app, &s.username, "system_upgrade", "").await;
+    *state = Update::start();
+    persist_update(&app, &state);
+    let cancel = state.cancel.clone();
+    let initial = state.snapshot();
+    drop(state);
     app.shutdown.tasks().spawn({
         let app = app.clone();
         async move {
-            match app.shutdown.until_stopped(install(&app, &options)).await {
-                Some(Ok(())) => {
-                    set_update(&app, |s| s.stage = "restarting".into()).await;
-                    schedule_restart(&app)
-                }
-                None => {
-                    set_update(&app, |s| {
-                        s.active = false;
-                        s.stage = "interrupted".into();
-                    })
-                    .await;
-                    app.admin.operation.store(false, Ordering::SeqCst);
-                }
+            crate::api::audit(&app, &s.username, "system_upgrade", "").await;
+            let result = app
+                .shutdown
+                .until_stopped(install(&app, &options, &cancel))
+                .await;
+            let mut state = app.admin.update.lock().await;
+            match result {
+                _ if cancel.is_cancelled() => state.stage = "cancelled".into(),
+                None => state.stage = "interrupted".into(),
                 Some(Err(e)) => {
                     tracing::warn!("Upgrade failed: {e}");
-                    set_update(&app, |s| {
-                        s.active = false;
-                        s.stage = "failed".into();
-                        s.error = Some("Upgrade failed; inspect system logs".into())
-                    })
-                    .await;
-                    app.admin.operation.store(false, Ordering::SeqCst);
+                    state.stage = "failed".into();
+                    state.error = Some("Upgrade failed; inspect system logs".into());
+                }
+                Some(Ok(())) => {
+                    persist_update(&app, &state);
+                    schedule_restart(&app);
+                    return;
                 }
             }
+            // Only the worker may release the operation, after dropping all
+            // staging files and any running version probe.
+            state.active = false;
+            persist_update(&app, &state);
+            app.admin.operation.store(false, Ordering::SeqCst);
         }
     });
-    Ok(Json(json!({"ok":true})))
+    Ok(Json(json!({"ok":true, "update":initial})))
 }
 // GitHub mirrors tried in order when the direct connection fails. Each is an
 // HTTPS URL prefix; the sha256 check still pins content to the release hash.
@@ -780,7 +871,11 @@ async fn get_binary(
     }
     Err(last.unwrap_or_else(|| anyhow::anyhow!("unreachable")))
 }
-async fn install(app: &App, options: &UpgradeOptions) -> anyhow::Result<()> {
+async fn download_and_verify(
+    app: &App,
+    options: &UpgradeOptions,
+    staging: &std::path::Path,
+) -> anyhow::Result<()> {
     let name = asset_name()?;
     let release = release(app, options.source).await?;
     let assets = release["assets"]
@@ -811,71 +906,89 @@ async fn install(app: &App, options: &UpgradeOptions) -> anyhow::Result<()> {
             "release metadata and checksum disagree"
         );
     }
+    set_update(app, |s| {
+        s.stage = "downloading".into();
+        s.target = release["tag_name"].as_str().unwrap_or("").into();
+        s.target_revision = release["target_commitish"].as_str().unwrap_or("").into();
+    })
+    .await;
+    let total = get_binary(app, options, binary_url.as_str(), staging, &expected).await?;
+    set_update(app, |s| {
+        s.total = total;
+        s.stage = "verifying".into();
+    })
+    .await;
+    let probe = tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        tokio::process::Command::new(staging)
+            .arg("--version")
+            .kill_on_drop(true)
+            .output(),
+    )
+    .await??;
+    anyhow::ensure!(
+        probe.status.success() && String::from_utf8_lossy(&probe.stdout).starts_with("gotty-hub "),
+        "release binary verification failed"
+    );
+    let probe_text = String::from_utf8_lossy(&probe.stdout);
+    supported_release(&probe_text)?;
+    if let Some(revision) = probe_text
+        .split('(')
+        .nth(1)
+        .and_then(|v| v.split(')').next())
+    {
+        set_update(app, |s| s.target_revision = revision.into()).await;
+    }
+    Ok(())
+}
+
+async fn install(
+    app: &App,
+    options: &UpgradeOptions,
+    cancel: &CancellationToken,
+) -> anyhow::Result<()> {
+    let current = &app.admin.executable;
+    let staging = StagingFile(current.with_file_name(format!(".gotty-hub-{}", token())));
+    // Dropping the network/probe future interrupts even a stalled connection.
+    cancel
+        .run_until_cancelled(download_and_verify(app, options, &staging.0))
+        .await
+        .ok_or_else(|| anyhow::anyhow!("upgrade cancelled"))??;
+
+    set_update(app, |s| s.stage = "backing_up".into()).await;
     let directory = app.admin.runtime.home.join("updates");
     crate::config::private_dir(&directory)?;
-    let current = app.admin.executable.clone();
-    let staging = current.with_file_name(format!(".gotty-hub-{}", token()));
-    async {
-        set_update(app, |s| {
-            s.stage = "downloading".into();
-            s.target = release["tag_name"].as_str().unwrap_or("").into();
-            s.target_revision = release["target_commitish"].as_str().unwrap_or("").into();
-        })
-        .await;
-        let _staging_guard = StagingFile(staging.clone());
-        let total = get_binary(app, options, binary_url.as_str(), &staging, &expected).await?;
-        set_update(app, |s| s.total = total).await;
-        let probe = tokio::time::timeout(
-            std::time::Duration::from_secs(10),
-            tokio::process::Command::new(&staging)
-                .arg("--version")
-                .kill_on_drop(true)
-                .output(),
-        )
-        .await??;
-        anyhow::ensure!(
-            probe.status.success()
-                && String::from_utf8_lossy(&probe.stdout).starts_with("gotty-hub "),
-            "release binary verification failed"
-        );
-        let probe_text = String::from_utf8_lossy(&probe.stdout);
-        supported_release(&probe_text)?;
-        if let Some(revision) = probe_text
-            .split('(')
-            .nth(1)
-            .and_then(|v| v.split(')').next())
-        {
-            set_update(app, |s| s.target_revision = revision.into()).await;
-        }
-        set_update(app, |s| s.stage = "backing_up".into()).await;
-        let backup = directory.join(format!("hub-{}.db", now()));
-        sqlx::query("VACUUM INTO ?")
-            .bind(backup.to_string_lossy().as_ref())
-            .execute(&app.db)
-            .await?;
-        tokio::fs::copy(&current, directory.join("previous.bin")).await?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            tokio::fs::set_permissions(&staging, std::fs::Permissions::from_mode(0o755)).await?;
-            tokio::fs::set_permissions(&backup, std::fs::Permissions::from_mode(0o600)).await?;
-        }
-        anyhow::ensure!(
-            !app.shutdown.is_stopping(),
-            "upgrade interrupted by shutdown"
-        );
-        // Retain original hashed resources before replacing the executable.
-        app.assets.checkpoint(&app.admin.runtime.home)?;
-        anyhow::ensure!(
-            !app.shutdown.is_stopping(),
-            "upgrade interrupted by shutdown"
-        );
-        // No await between the final cancellation check and atomic replacement.
-        std::fs::rename(&staging, &current)?;
-        Ok::<_, anyhow::Error>(())
+    // SQLite and filesystem copies can outlive dropped futures. Let an
+    // in-flight write finish, keeping the prior rollback pair intact.
+    let backup = StagingFile(directory.join(format!(".db-{}", token())));
+    let previous = StagingFile(directory.join(format!(".previous-{}", token())));
+    anyhow::ensure!(!cancel.is_cancelled(), "upgrade cancelled");
+    sqlx::query("VACUUM INTO ?")
+        .bind(backup.0.to_string_lossy().as_ref())
+        .execute(&app.db)
+        .await?;
+    anyhow::ensure!(!cancel.is_cancelled(), "upgrade cancelled");
+    tokio::fs::copy(current, &previous.0).await?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        tokio::fs::set_permissions(&staging.0, std::fs::Permissions::from_mode(0o755)).await?;
+        tokio::fs::set_permissions(&backup.0, std::fs::Permissions::from_mode(0o600)).await?;
     }
-    .await
+    anyhow::ensure!(
+        !cancel.is_cancelled() && !app.shutdown.is_stopping(),
+        "upgrade interrupted"
+    );
+    app.assets.checkpoint(&app.admin.runtime.home)?;
+
+    let mut state = app.admin.update.lock().await;
+    anyhow::ensure!(
+        !app.shutdown.is_stopping(),
+        "upgrade interrupted by shutdown"
+    );
+    state.replace(current, staging, backup, previous)
 }
+
 struct StagingFile(std::path::PathBuf);
 impl Drop for StagingFile {
     fn drop(&mut self) {
@@ -933,6 +1046,79 @@ pub fn exec_restart(path: &std::path::Path, password: &str) -> anyhow::Result<()
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn upgrade_cancellation_is_bound_to_the_running_task() {
+        let previous: Update = serde_json::from_value(json!({
+            "active":false,"stage":"complete","target":"latest","downloaded":10,"total":10
+        }))
+        .unwrap();
+        assert!(!previous.cancellable());
+        assert!(previous.request_cancel("").is_err());
+        let old_id = Update::start().id;
+        for stage in ["checking", "downloading", "verifying", "backing_up"] {
+            let mut update = Update::start();
+            update.stage = stage.into();
+            let worker = update.cancel.clone();
+            assert!(update.request_cancel(&old_id).is_err());
+            assert!(!worker.is_cancelled());
+            assert_eq!(update.snapshot()["cancellable"], true);
+            update.request_cancel(&update.id).unwrap();
+            assert!(worker.is_cancelled());
+            let pending = update.snapshot();
+            assert_eq!(pending["stage"], "cancelling");
+            assert_eq!(pending["active"], true);
+            assert_eq!(pending["cancellable"], false);
+            assert!(pending.get("cancel").is_none());
+            assert!(update.request_cancel(&update.id).is_err());
+        }
+    }
+
+    #[test]
+    fn cancellation_and_binary_replacement_are_mutually_exclusive() {
+        use std::fs;
+        let dir = std::env::temp_dir().join(token());
+        crate::config::private_dir(&dir).unwrap();
+        let current = dir.join("gotty-hub");
+        let previous = dir.join("previous.bin");
+        fs::write(&current, "current").unwrap();
+        fs::write(&previous, "prior backup").unwrap();
+        let stage = |name: &str, data: &str| {
+            let file = StagingFile(dir.join(name));
+            fs::write(&file.0, data).unwrap();
+            file
+        };
+        let backing_up = || {
+            let mut update = Update::start();
+            update.stage = "backing_up".into();
+            update
+        };
+        let replace = |update: &mut Update| {
+            update.replace(
+                &current,
+                stage(".binary", "new"),
+                stage(".database", "snapshot"),
+                stage(".previous", "current"),
+            )
+        };
+        let mut cancelled = backing_up();
+        cancelled.request_cancel(&cancelled.id).unwrap();
+        assert!(replace(&mut cancelled).is_err());
+        assert_eq!(fs::read_to_string(&current).unwrap(), "current");
+        assert_eq!(fs::read_to_string(&previous).unwrap(), "prior backup");
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 2);
+
+        let mut installed = backing_up();
+        replace(&mut installed).unwrap();
+        assert_eq!(installed.stage, "restarting");
+        assert!(installed.request_cancel(&installed.id).is_err());
+        assert!(!installed.cancel.is_cancelled());
+        assert_eq!(fs::read_to_string(current).unwrap(), "new");
+        assert_eq!(fs::read_to_string(previous).unwrap(), "current");
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 3);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
     #[test]
     fn release_must_not_downgrade_username_schema() {
         assert!(supported_release("gotty-hub 0.1.0 (legacy)").is_err());

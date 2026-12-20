@@ -17,6 +17,10 @@ with tempfile.TemporaryDirectory(prefix='gotty-hub-integration-') as tmp:
  env={**os.environ,'HUB_HOME':tmp+'/home','HUB_PASSWORD':'admin integration password','HUB_ORIGIN':hub,'HUB_LISTEN':f'127.0.0.1:{hubport}','HUB_DATABASE':f'sqlite://{tmp}/hub.db?mode=rwc','HUB_TEST_BINARY':hub_binary,'HUB_TEST_URL':hub,'GOTTY_TEST_URL':gotty,'GOTTY_TEST_STATE':tmp+'/gotty-binding.json'}
  env.pop('HUB_DEV',None)
  gotty_env=env
+ # admin.cjs stalls the release lookup locally so cancellation never needs GitHub.
+ env['HUB_TEST_PROXY_PORT']=str(port())
+ proxy='http://127.0.0.1:'+env['HUB_TEST_PROXY_PORT']
+ hub_env={**env,'HTTPS_PROXY':proxy,'https_proxy':proxy,'NO_PROXY':'localhost,127.0.0.1','no_proxy':'localhost,127.0.0.1'}
  binary=os.environ.get('GOTTY_BIN','/tmp/gotty-hub-tools/gotty')
  # Older GoTTY builds (Hub opt-in via --hub-enabled) read the ~/.gotty state
  # directory as a config file and cannot restart once bound to a Hub.
@@ -26,7 +30,7 @@ with tempfile.TemporaryDirectory(prefix='gotty-hub-integration-') as tmp:
  try:
   with open(tmp+'/hub.log','w') as hlog,open(tmp+'/gotty.log','w') as glog:
    processes.append(subprocess.Popen(['node',str(root/'tests/asr-fixture.cjs'),str(asrport)],cwd=root,env=env,stdout=hlog,stderr=hlog,start_new_session=True))
-   processes.append(subprocess.Popen([hub_binary,'serve'],cwd=root,env=env,stdout=hlog,stderr=hlog,start_new_session=True))
+   processes.append(subprocess.Popen([hub_binary,'serve'],cwd=root,env=hub_env,stdout=hlog,stderr=hlog,start_new_session=True))
    wait(hub+'/healthz')
    processes.append(subprocess.Popen([binary,'--config','/dev/null','--hub-state-file',env['GOTTY_TEST_STATE'],'--share-registry-file',tmp+'/shares.json','--share-enabled=false','--address','127.0.0.1','--port',str(gottyport),'--permit-write','--enable-asr','--asr-backend',f'ws://127.0.0.1:{asrport}','bash'],cwd=tmp,env=gotty_env,stdout=glog,stderr=glog,start_new_session=True))
    wait(gotty)
@@ -54,7 +58,7 @@ with tempfile.TemporaryDirectory(prefix='gotty-hub-integration-') as tmp:
    with sqlite3.connect(tmp+'/backup.db') as backup,sqlite3.connect(tmp+'/hub.db') as restored:
     backup.backup(restored)
    print('PASS SQLite consistent backup, integrity check and restore',flush=True)
-   processes.append(subprocess.Popen([hub_binary,'serve'],cwd=root,env=env,stdout=hlog,stderr=hlog,start_new_session=True));wait(hub+'/healthz')
+   processes.append(subprocess.Popen([hub_binary,'serve'],cwd=root,env=hub_env,stdout=hlog,stderr=hlog,start_new_session=True));wait(hub+'/healthz')
    stage('online');stage('unbind')
  except Exception:
   for name in ['hub.log','gotty.log']:

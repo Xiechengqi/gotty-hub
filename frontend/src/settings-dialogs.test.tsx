@@ -4,6 +4,10 @@ import {afterEach,beforeAll,expect,it,vi} from 'vitest';
 // main.tsx mounts the whole app into #root on import; drive it through the
 // real settings menu and dialogs with the network layer mocked.
 let upgradeSettings:unknown={source:'direct'};
+const idle={id:'',active:false,cancellable:false,stage:'',target:'',downloaded:0,total:0};
+let upgrade=idle;
+let upgradeCount=0;
+let pendingStatus:Promise<typeof idle>|undefined;
 const calls:{path:string;body:unknown;method?:string}[]=[];
 // No instance is online here, so keep xterm.js (and its canvas probe) out of jsdom.
 vi.mock('./terminal/Terminal',()=>({RealTerminal:()=>null}));
@@ -17,6 +21,16 @@ vi.mock('./api',async importOriginal=>({...await importOriginal<typeof import('.
   if(path==='/me/sessions'&&!method)return {sessions:[{expires:1},{expires:2}]};
   if(path==='/me/password')return {id:'u1',username:'alice',csrf:'c2',hub_address:'http://hub.test',is_admin:admin.value};
   if(path==='/admin/upgrade-settings'){if(method==='PUT')upgradeSettings=body;return upgradeSettings;}
+  if(path==='/admin/upgrade'){
+    if(!body)return pendingStatus??upgrade;
+    upgrade={...idle,id:String(++upgradeCount),active:true,cancellable:true,stage:'checking'};
+    return {ok:true,update:upgrade};
+  }
+  if(path==='/admin/upgrade/cancel'){
+    if(!upgrade.cancellable||(body as {id:string}).id!==upgrade.id)throw new Error('upgrade_not_cancellable');
+    upgrade={...upgrade,active:false,cancellable:false,stage:'cancelled'};
+    return {...upgrade,active:true,stage:'cancelling'};
+  }
   if(path.startsWith('/admin/'))return path==='/admin/dashboard'?{users:1,instances:0,online:0,sessions:1,offline:0,uptime_seconds:5,version:'0.2.0',revision:'r'}:{active:false,stage:'',target:'',downloaded:0,total:0};
   return {};
 })}));
@@ -30,8 +44,10 @@ beforeAll(async()=>{
   document.body.innerHTML='<div id="root"></div>';
   await act(async()=>{await import('./main');});
 });
-afterEach(()=>{calls.length=0;});
+afterEach(()=>{calls.length=0;upgrade=idle;pendingStatus=undefined;});
 const button=(name:string)=>[...document.querySelectorAll('button')].find(item=>item.textContent?.trim()===name||item.getAttribute('aria-label')===name);
+const consoleButton=(name:string)=>[...document.querySelectorAll<HTMLButtonElement>('.admin-modal button')].find(item=>item.textContent?.trim()===name);
+const click=async(name:string)=>{await act(async()=>consoleButton(name)!.click())};
 const dialog=(name:string)=>[...document.querySelectorAll('[role=dialog]')].find(item=>item.textContent?.includes(name));
 async function choose(item:string){
   await act(async()=>button('设置')!.click());
@@ -43,7 +59,7 @@ async function type(label:string,value:string){
   const field=[...document.querySelectorAll('input')].find(input=>document.querySelector(`label[for="${input.id}"]`)?.textContent?.includes(label)||input.getAttribute('aria-label')===label)!;
   await act(async()=>{Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value')!.set!.call(field,value);field.dispatchEvent(new Event('input',{bubbles:true}));});
 }
-async function close(){await act(async()=>document.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true})));await act(async()=>{});}
+async function close(){await act(async()=>document.querySelector<HTMLButtonElement>('.admin-modal button[aria-label="关闭"]')!.click());}
 
 it('replaces the old account dialog with a settings menu',async()=>{
   expect(button('设置'),'settings trigger').toBeDefined();
@@ -57,7 +73,6 @@ it('opens the console for administrators',async()=>{
 });
 it('uses the selected GitHub upgrade route and keeps restart independent',async()=>{
   await choose('控制台');
-  const click=async(name:string)=>{await act(async()=>button(name)!.click())};
   await click('升级与重启');
   await act(async()=>document.querySelector<HTMLElement>('details summary')!.click());
   const source=document.querySelector<HTMLSelectElement>('#upgrade-source')!;
@@ -69,9 +84,9 @@ it('uses the selected GitHub upgrade route and keeps restart independent',async(
   expect(upgradeSettings).toEqual({source:'sina'});
   await click('检查更新');
   expect(calls.some(call=>call.path==='/admin/version?source=sina')).toBe(true);
-  await click('升级系统');await click('确认');
+  await click('升级系统');await click('确认');await click('取消');
   await select('direct');
-  await click('升级系统');await click('确认');
+  await click('升级系统');await click('确认');await click('取消');
   expect(upgradeSettings).toEqual({source:'direct'});
   await select('custom');
   await type('HTTPS 代理前缀','https://user:password@example.com');
@@ -90,6 +105,50 @@ it('uses the selected GitHub upgrade route and keeps restart independent',async(
   expect(calls.filter(call=>call.path==='/admin/upgrade'&&call.body).map(call=>call.body)).toEqual([
     {source:'sina'},{source:'direct'},{source:'custom',github_proxy_base_url:'https://mirror.example/gh'},
   ]);
+  await click('取消');
+  await close();
+});
+it('cancels the displayed upgrade immediately and ignores polls from before it started',async()=>{
+  await choose('控制台');
+  await click('统计概览');
+  let respond!:(value:typeof idle)=>void;
+  pendingStatus=new Promise(resolve=>{respond=resolve});
+  await click('升级与重启');
+  await click('升级系统');await click('取消');
+  expect(calls.some(call=>call.path==='/admin/upgrade/cancel')).toBe(false);
+  await click('升级系统');await click('确认');
+  expect(dialog('检查版本')).toBeDefined();
+  const id=upgrade.id;
+  pendingStatus=undefined;
+  await act(async()=>respond(idle));
+  expect(button('升级系统')!.disabled).toBe(true);
+  expect(button('重启系统')!.disabled).toBe(true);
+  pendingStatus=new Promise(resolve=>{respond=resolve});
+  await click('取消');
+  expect(calls).toContainEqual({path:'/admin/upgrade/cancel',body:{id},method:undefined});
+  expect(dialog('正在取消升级')).toBeDefined();
+  expect(consoleButton('取消')).toBeUndefined();
+  expect(button('升级系统')!.disabled).toBe(true);
+  expect(button('重启系统')!.disabled).toBe(true);
+  pendingStatus=undefined;
+  await act(async()=>respond(upgrade));
+  expect(dialog('升级已取消')).toBeDefined();
+  expect(button('升级系统')!.disabled).toBe(false);
+  expect(button('重启系统')!.disabled).toBe(false);
+  expect(calls.some(call=>call.path==='/admin/restart')).toBe(false);
+  await close();
+});
+it('recognizes an existing download and refreshes if replacement wins the cancellation race',async()=>{
+  upgrade={...idle,id:'existing',stage:'downloading',active:true,cancellable:true,total:100,downloaded:40};
+  await choose('控制台');await click('升级与重启');
+  expect(dialog('下载中')).toBeDefined();
+  expect(consoleButton('取消')!.disabled).toBe(false);
+  upgrade={...upgrade,stage:'restarting',cancellable:false};
+  await click('取消');
+  expect(dialog('重启中')).toBeDefined();
+  expect(dialog('无法取消本次升级')).toBeDefined();
+  expect(consoleButton('取消')).toBeUndefined();
+  expect(button('升级系统')!.disabled).toBe(true);
   await close();
 });
 it('validates and saves a new password in its own dialog',async()=>{
