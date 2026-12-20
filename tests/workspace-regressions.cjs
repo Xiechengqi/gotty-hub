@@ -147,7 +147,7 @@ function installInspection() {
   async function command(text) {await type(text); await page.keyboard.press('Enter');}
   await ready();
   if(process.env.WORKSPACE_SUITE==='mobile-width'){
-    await require('./mobile-width-regressions.cjs')({page,context,browser,hub,ids,devices,api,wait,sleep,report,errors});
+    await require('./mobile-width-regressions.cjs')({page,context,browser,hub,ids,devices,api,wait,sleep,report,installInspection,errors});
     assert.deepEqual(errors,[]);report('browserErrors',errors);return;
   }
   if(process.env.WORKSPACE_SUITE==='pane-zoom'){
