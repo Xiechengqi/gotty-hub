@@ -155,6 +155,10 @@ async fn serve(
             "/api/v1/admin/upgrade",
             get(admin::status).post(admin::upgrade),
         )
+        .route(
+            "/api/v1/admin/upgrade-settings",
+            get(admin::upgrade_settings).put(admin::save_upgrade_settings),
+        )
         .route("/api/v1/admin/restart", post(admin::restart))
         .route(
             "/api/v1/admin/ip-rules",

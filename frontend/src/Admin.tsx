@@ -4,20 +4,11 @@ import {Button} from '@/components/base/buttons/button';
 import {Input} from '@/components/base/input/input';
 import {ScrollFade,useScrollFade} from '@/components/foundations/scroll-fade/scroll-fade';
 import {api} from './api';
+import {useUpgradeSettings,type UpgradeSource} from './useUpgradeSettings';
 import {errorText} from './errors';
 type Stats={users:number;instances:number;online:number;sessions:number;offline:number;uptime_seconds:number;version:string;revision:string};
 type IpRules={rules:{id:string;cidr:string;username:string;created:number}[];client_ip:string|null;match:string|null};
 type Update={active:boolean;stage:string;target:string;downloaded:number;total:number;source?:string;error?:string};
-type UpgradeSource='sina'|'direct'|'custom';
-function proxyPrefix(input:string){
- const raw=input.trim();
- if(raw.length>2048||!/^https:\/\/[^/]/i.test(raw)||/[\\\s\p{Cc}?#]/u.test(raw)||raw.split('/')[2].includes('@'))return '';
- try{
-  const url=new URL(raw);
-  if(url.username||url.password||url.href.length>2048)return '';
-  return url.href.replace(/\/+$/,'');
- }catch{return ''}
-}
 export function AdminPanel({open,onClose,locale}:{open:boolean;onClose:()=>void;locale:string}){
  const zh=locale==='zh-CN';const tr=(cn:string,en:string)=>zh?cn:en;
  const [tab,setTab]=useState<'dashboard'|'system'|'logs'|'access'>('dashboard');
@@ -26,11 +17,10 @@ export function AdminPanel({open,onClose,locale}:{open:boolean;onClose:()=>void;
  const [stats,setStats]=useState<Stats|null>(null);const [logs,setLogs]=useState('');const [update,setUpdate]=useState<Update|null>(null);
  const [release,setRelease]=useState<{latest:string;version:string;revision:string}|null>(null);
  const [error,setError]=useState('');const [notice,setNotice]=useState('');const [busy,setBusy]=useState(false);const [confirm,setConfirm]=useState<'restart'|'upgrade'|null>(null);
- const [source,setSource]=useState<UpgradeSource>('sina');
- const [custom,setCustom]=useState('');
- const prefix=source==='custom'?proxyPrefix(custom):undefined;
+ const proxy=useUpgradeSettings(open&&tab==='system');
+ const {source,custom,prefix}=proxy;
  const invalidProxy=prefix==='';
- const downloadLabel=source==='direct'?tr('直连 GitHub','Direct to GitHub'):source==='sina'?'https://sina.dev':prefix;
+ const downloadLabel=source==='direct'?tr('不使用（直连）','None (direct)'):source==='sina'?'https://sina.dev':prefix;
  const fade=useScrollFade();
  useEffect(()=>{if(!open)return;let cancelled=false;let loading=false;
   async function refresh(){if(loading)return;loading=true;try{
@@ -53,7 +43,7 @@ export function AdminPanel({open,onClose,locale}:{open:boolean;onClose:()=>void;
   setIpRules(await api<IpRules>('/admin/ip-rules'));
   setNotice(tr('规则已删除，其签发的免密会话已失效。','Rule removed; sessions it issued have been revoked.'))
  }catch(e){setError(errorText(e instanceof Error?e.message:String(e),locale))}finally{setBusy(false)}}
- async function operate(){if(!confirm||(confirm==='upgrade'&&invalidProxy))return;setBusy(true);setError('');const action=confirm;setConfirm(null);try{await api(`/admin/${action}`,action==='upgrade'?{source,...(prefix?{github_proxy_base_url:prefix}:{})}:{});setNotice(tr(action==='restart'?'已请求重启，连接会短暂中断。':'升级已开始，校验完成后将自动重启。',action==='restart'?'Restart requested. Connections will briefly disconnect.':'Upgrade started. Hub will restart after verification.'))}catch(e){setError(errorText(e instanceof Error?e.message:String(e),locale))}finally{setBusy(false)}}
+ async function operate(){if(!confirm||(confirm==='upgrade'&&!proxy.ready))return;setBusy(true);setError('');const action=confirm;setConfirm(null);try{await api(`/admin/${action}`,action==='upgrade'?{source,...(prefix?{github_proxy_base_url:prefix}:{})}:{});setNotice(tr(action==='restart'?'已请求重启，连接会短暂中断。':'升级已开始，校验完成后将自动重启。',action==='restart'?'Restart requested. Connections will briefly disconnect.':'Upgrade started. Hub will restart after verification.'))}catch(e){setError(errorText(e instanceof Error?e.message:String(e),locale))}finally{setBusy(false)}}
  const stages:Record<string,[string,string]>={checking:['检查版本','Checking release'],downloading:['下载中','Downloading'],backing_up:['备份中','Backing up'],restarting:['重启中','Restarting'],complete:['升级完成','Upgrade complete'],failed:['升级失败，请查看日志','Upgrade failed; inspect logs'],interrupted:['上次升级被中断','Previous upgrade interrupted']};
  return <Modal isOpen={open} onOpenChange={value=>{if(!value){setConfirm(null);onClose()}}} size="xl" className="admin-modal" overlayClassName="admin-overlay"><ModalHeader title={tr('控制台','Console')} closeLabel={tr('关闭','Close')}/><ModalBody>
   <nav className="flex gap-2 mb-4" aria-label={tr('后台导航','Administration navigation')}>{(['dashboard','system','access','logs'] as const).map(key=><Button key={key} className="flex-1 min-h-11" variant={tab===key?'secondary':'ghost'} aria-pressed={tab===key} onClick={()=>{setTab(key);setConfirm(null);fade.reset()}}>{key==='dashboard'?tr('统计概览','Dashboard'):key==='system'?tr('升级与重启','Updates & restart'):key==='access'?tr('IP 白名单','IP allowlist'):tr('系统日志','System logs')}</Button>)}</nav>
@@ -63,28 +53,30 @@ export function AdminPanel({open,onClose,locale}:{open:boolean;onClose:()=>void;
   {tab==='system'&&<div className="flex flex-col gap-4"><p className="text-body-regular">{tr('升级来源：Xiechengqi/gotty-hub 的 GitHub Release。下载、校验 SHA256 并备份后替换程序；升级和重启会断开当前终端连接，远端进程继续运行。','Updates come from Xiechengqi/gotty-hub GitHub Releases. Hub verifies SHA256 and backs up before replacement. Updates and restarts disconnect terminals; remote processes continue.')}</p><p className="text-caption-1-regular break-all" dir="ltr">v{stats?.version} · {stats?.revision}</p>
   <details className="rounded-xl border border-border-button-default p-3 text-body-regular">
    <summary className="cursor-pointer">{tr('高级设置','Advanced settings')}</summary>
-   <fieldset disabled={busy||update?.active} className="mt-3 flex flex-col gap-2 min-w-0">
+   <fieldset disabled={busy||update?.active||proxy.loading||proxy.saving} className="mt-3 flex flex-col gap-2 min-w-0">
     <label htmlFor="upgrade-source">GitHub Proxy</label>
     <select id="upgrade-source" className="rounded-lg border border-border-button-default bg-background-primary-default px-3 min-h-10" value={source}
-      onChange={e=>{setSource(e.target.value as UpgradeSource);setConfirm(null);setRelease(null);setError('')}}>
+      onChange={e=>{proxy.select(e.target.value as UpgradeSource);setConfirm(null);setRelease(null);setError('')}}>
+     <option value="direct">{tr('不使用（直连）','None (direct)')}</option>
      <option value="sina">https://sina.dev</option>
-     <option value="direct">{tr('直连 GitHub','Direct to GitHub')}</option>
      <option value="custom">{tr('自定义代理','Custom proxy')}</option>
     </select>
     {source==='custom'&&<>
      <label htmlFor="upgrade-prefix">{tr('HTTPS 代理前缀','HTTPS proxy prefix')}</label>
      <input id="upgrade-prefix" type="url" dir="ltr" autoComplete="off" spellCheck={false} placeholder="https://mirror.example.com/github"
       className="rounded-lg border border-border-button-default bg-background-primary-default px-3 min-h-10" value={custom}
-      onChange={e=>{setCustom(e.target.value);setConfirm(null)}} aria-invalid={invalidProxy} aria-describedby="upgrade-prefix-help"/>
+      onBlur={proxy.flush} onKeyDown={e=>{if(e.key==='Enter')e.currentTarget.blur()}} onChange={e=>{proxy.edit(e.target.value);setConfirm(null);setRelease(null)}} aria-invalid={invalidProxy} aria-describedby="upgrade-prefix-help"/>
      <p id="upgrade-prefix-help" className="text-caption-1-regular text-text-secondary">{tr('仅用于下载程序。版本和校验值仍从 GitHub 或内置镜像获取。','Only the binary uses this proxy. Version and checksum come from GitHub or built-in mirrors.')}</p>
     </>}
    </fieldset>
+   {!proxy.failed&&<p role="status" className="mt-2 text-caption-1-regular text-text-secondary">{proxy.loading?tr('正在加载…','Loading…'):proxy.saving?tr('正在保存…','Saving…'):proxy.ready?tr('设置已保存在此 Hub，所有管理员共用。','Settings are saved on this Hub for all administrators.'):tr('按回车或离开输入框即可保存。','Press Enter or leave the field to save.')}</p>}
   </details>
+  {proxy.failed&&<div role="alert" className="text-body-regular text-text-error-primary">{tr('无法读取或保存升级设置，请检查 Hub 数据目录权限。','Could not load or save upgrade settings. Check Hub data directory permissions.')} <Button variant="secondary" onClick={proxy.retry}>{tr('重试','Retry')}</Button></div>}
   {invalidProxy&&<p role="alert" className="text-body-regular text-text-error-primary">{errorText('invalid_github_proxy',locale)}</p>}
   {release&&<p className="text-body-regular">{tr('最新版本','Latest release')}: {release.latest}</p>}
   {update?.stage&&<div className="flex flex-col gap-1"><p role="status" className="text-body-regular">{stages[update.stage]?tr(...stages[update.stage]):update.stage}{update.stage==='downloading'&&update.source?tr(`（${update.source}）`,` via ${update.source}`):''}</p>{update.active&&update.total>0&&<progress className="terminal-upload-progress" value={update.downloaded} max={update.total}/>}<p className="text-caption-1-regular text-text-secondary" dir="ltr">{update.target?`${update.target}`:''}{update.active&&update.downloaded?` · ${(update.downloaded/1048576).toFixed(1)} / ${(update.total/1048576).toFixed(1)} MiB`:''}</p></div>}
-  <div className="flex flex-wrap gap-2"><Button variant="secondary" disabled={busy||update?.active} onClick={check}>{tr('检查更新','Check for updates')}</Button><Button variant="primary" disabled={busy||update?.active||invalidProxy} onClick={()=>setConfirm('upgrade')}>{tr('升级系统','Upgrade Hub')}</Button><Button variant="secondary" disabled={busy||update?.active} onClick={()=>setConfirm('restart')}>{tr('重启系统','Restart Hub')}</Button></div>
-  {confirm&&<div className="border border-border-button-default rounded-xl p-4 flex flex-col gap-4"><p className="text-body-regular">{tr(confirm==='restart'?'确认重启 Hub？':'确认下载最新 Release 并升级 Hub？',confirm==='restart'?'Restart Hub now?':'Download and install the latest Hub release?')}</p>{confirm==='upgrade'&&<p className="text-body-regular break-all">{tr('下载来源','Download source')} · <bdi>{downloadLabel}</bdi></p>}<div className="flex gap-2"><Button variant="danger" disabled={busy||update?.active||(confirm==='upgrade'&&invalidProxy)} onClick={operate}>{tr('确认','Confirm')}</Button><Button variant="secondary" onClick={()=>setConfirm(null)}>{tr('取消','Cancel')}</Button></div></div>}
+  <div className="flex flex-wrap gap-2"><Button variant="secondary" disabled={busy||update?.active||!proxy.ready} onClick={check}>{tr('检查更新','Check for updates')}</Button><Button variant="primary" disabled={busy||update?.active||!proxy.ready} onClick={()=>setConfirm('upgrade')}>{tr('升级系统','Upgrade Hub')}</Button><Button variant="secondary" disabled={busy||update?.active} onClick={()=>setConfirm('restart')}>{tr('重启系统','Restart Hub')}</Button></div>
+  {confirm&&<div className="border border-border-button-default rounded-xl p-4 flex flex-col gap-4"><p className="text-body-regular">{tr(confirm==='restart'?'确认重启 Hub？':'确认下载最新 Release 并升级 Hub？',confirm==='restart'?'Restart Hub now?':'Download and install the latest Hub release?')}</p>{confirm==='upgrade'&&<p className="text-body-regular break-all">{tr('下载来源','Download source')} · <bdi>{downloadLabel}</bdi></p>}<div className="flex gap-2"><Button variant="danger" disabled={busy||update?.active||(confirm==='upgrade'&&!proxy.ready)} onClick={operate}>{tr('确认','Confirm')}</Button><Button variant="secondary" onClick={()=>setConfirm(null)}>{tr('取消','Cancel')}</Button></div></div>}
   </div>}
   {tab==='access'&&<div className="flex flex-col gap-4">
    <p className="text-body-regular text-text-secondary">{tr('名单内 IP 打开网页时免登录直接进入对应账号。规则按添加顺序匹配，重叠时先生效的规则优先；删除规则会立即使其签发的免密会话失效。','Clients from listed networks enter the matching account without a password. Rules match in insertion order and the earliest overlap wins; removing a rule revokes the sessions it issued immediately.')}</p>

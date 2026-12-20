@@ -3,6 +3,7 @@ import {afterEach,beforeAll,expect,it,vi} from 'vitest';
 
 // main.tsx mounts the whole app into #root on import; drive it through the
 // real settings menu and dialogs with the network layer mocked.
+let upgradeSettings:unknown={source:'direct'};
 const calls:{path:string;body:unknown;method?:string}[]=[];
 // No instance is online here, so keep xterm.js (and its canvas probe) out of jsdom.
 vi.mock('./terminal/Terminal',()=>({RealTerminal:()=>null}));
@@ -15,6 +16,7 @@ vi.mock('./api',async importOriginal=>({...await importOriginal<typeof import('.
   if(path==='/me/preferences')return {};
   if(path==='/me/sessions'&&!method)return {sessions:[{expires:1},{expires:2}]};
   if(path==='/me/password')return {id:'u1',username:'alice',csrf:'c2',hub_address:'http://hub.test',is_admin:admin.value};
+  if(path==='/admin/upgrade-settings'){if(method==='PUT')upgradeSettings=body;return upgradeSettings;}
   if(path.startsWith('/admin/'))return path==='/admin/dashboard'?{users:1,instances:0,online:0,sessions:1,offline:0,uptime_seconds:5,version:'0.2.0',revision:'r'}:{active:false,stage:'',target:'',downloaded:0,total:0};
   return {};
 })}));
@@ -60,18 +62,30 @@ it('uses the selected GitHub upgrade route and keeps restart independent',async(
   await act(async()=>document.querySelector<HTMLElement>('details summary')!.click());
   const source=document.querySelector<HTMLSelectElement>('#upgrade-source')!;
   const select=async(value:string)=>{await act(async()=>{source.value=value;source.dispatchEvent(new Event('change',{bubbles:true}));})};
-  expect(source.selectedOptions[0].textContent).toBe('https://sina.dev');
+  expect(source.selectedOptions[0].textContent).toBe('不使用（直连）');
+  await click('检查更新');
+  expect(calls.some(call=>call.path==='/admin/version?source=direct')).toBe(true);
+  await select('sina');
+  expect(upgradeSettings).toEqual({source:'sina'});
   await click('检查更新');
   expect(calls.some(call=>call.path==='/admin/version?source=sina')).toBe(true);
   await click('升级系统');await click('确认');
   await select('direct');
   await click('升级系统');await click('确认');
+  expect(upgradeSettings).toEqual({source:'direct'});
   await select('custom');
   await type('HTTPS 代理前缀','https://user:password@example.com');
+  const blur=async()=>{await act(async()=>{document.getElementById('upgrade-prefix')!.dispatchEvent(new FocusEvent('focusout',{bubbles:true}));});};
+  await blur();
   expect(button('升级系统')!.disabled).toBe(true);
+  expect(upgradeSettings).toEqual({source:'direct'});
   await click('重启系统');await click('确认');
   expect(calls.some(call=>call.path==='/admin/restart'&&JSON.stringify(call.body)==='{}')).toBe(true);
   await type('HTTPS 代理前缀','https://mirror.example/gh/');
+  await blur();
+  expect(upgradeSettings).toEqual({source:'custom',github_proxy_base_url:'https://mirror.example/gh'});
+  await click('统计概览');await click('升级与重启');
+  expect(document.querySelector<HTMLInputElement>('#upgrade-prefix')!.value).toBe('https://mirror.example/gh');
   await click('升级系统');await click('确认');
   expect(calls.filter(call=>call.path==='/admin/upgrade'&&call.body).map(call=>call.body)).toEqual([
     {source:'sina'},{source:'direct'},{source:'custom',github_proxy_base_url:'https://mirror.example/gh'},

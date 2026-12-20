@@ -227,23 +227,47 @@ fn asset_name() -> anyhow::Result<String> {
     );
     Ok(format!("gotty-hub-linux-{arch}"))
 }
-#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq)]
 #[serde(rename_all = "snake_case")]
 enum Source {
-    // Preserve the existing fallback chain for clients that send no settings.
     #[default]
-    Auto,
     Direct,
+    Auto,
     Sina,
     Custom,
 }
 
-#[derive(Default, Deserialize)]
+#[derive(Default, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct UpgradeOptions {
-    #[serde(default)]
     source: Source,
+    #[serde(skip_serializing_if = "Option::is_none")]
     github_proxy_base_url: Option<String>,
+}
+
+// Old clients can still override the saved settings for a single request.
+#[derive(Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct UpgradeRequest {
+    source: Option<Source>,
+    github_proxy_base_url: Option<String>,
+}
+
+impl UpgradeRequest {
+    async fn resolve(self, app: &App) -> Result<UpgradeOptions> {
+        match self.source {
+            None if self.github_proxy_base_url.is_none() => load_upgrade_settings(app).await,
+            None => Err(bad()),
+            Some(source) => {
+                let mut options = UpgradeOptions {
+                    source,
+                    github_proxy_base_url: self.github_proxy_base_url,
+                };
+                options.validate()?;
+                Ok(options)
+            }
+        }
+    }
 }
 
 impl UpgradeOptions {
@@ -280,7 +304,7 @@ impl UpgradeOptions {
         {
             return Err(invalid());
         }
-        self.github_proxy_base_url = Some(format!("{}/", url.as_str().trim_end_matches('/')));
+        self.github_proxy_base_url = Some(url.as_str().trim_end_matches('/').to_owned());
         Ok(())
     }
 
@@ -292,7 +316,7 @@ impl UpgradeOptions {
             Source::Custom => self
                 .github_proxy_base_url
                 .iter()
-                .map(|p| mirrored(url, p))
+                .map(|p| format!("{p}/{url}"))
                 .collect(),
         }
     }
@@ -347,13 +371,65 @@ async fn release(app: &App, source: Source) -> anyhow::Result<Value> {
     }
     Err(last.unwrap_or_else(|| anyhow::anyhow!("release metadata unavailable")))
 }
+fn settings_error() -> Error {
+    Error(
+        axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+        "upgrade_settings_unavailable",
+    )
+}
+
+async fn load_upgrade_settings(app: &App) -> Result<UpgradeOptions> {
+    let path = app.admin.runtime.home.join("upgrade-settings.json");
+    let data = match tokio::fs::read(path).await {
+        Ok(data) => data,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(UpgradeOptions::default()),
+        Err(_) => return Err(settings_error()),
+    };
+    let mut options: UpgradeOptions =
+        serde_json::from_slice(&data).map_err(|_| settings_error())?;
+    options.validate().map_err(|_| settings_error())?;
+    Ok(options)
+}
+
+pub async fn upgrade_settings(
+    State(app): State<App>,
+    h: HeaderMap,
+) -> Result<Json<UpgradeOptions>> {
+    require(&app, &h).await?;
+    Ok(Json(load_upgrade_settings(&app).await?))
+}
+
+pub async fn save_upgrade_settings(
+    State(app): State<App>,
+    h: HeaderMap,
+    Json(mut options): Json<UpgradeOptions>,
+) -> Result<Json<UpgradeOptions>> {
+    let s = require(&app, &h).await?;
+    if options.source == Source::Auto {
+        return Err(bad());
+    }
+    options.validate()?;
+    let path = app.admin.runtime.home.join("upgrade-settings.json");
+    let data = serde_json::to_vec(&options).map_err(|_| settings_error())?;
+    tokio::task::spawn_blocking(move || crate::config::save(&path, &data))
+        .await
+        .map_err(|_| settings_error())?
+        .map_err(|_| settings_error())?;
+    crate::api::audit(&app, &s.username, "upgrade_settings", "").await;
+    Ok(Json(options))
+}
+
 pub async fn version(
     State(app): State<App>,
     h: HeaderMap,
-    Query(options): Query<UpgradeOptions>,
+    Query(options): Query<UpgradeRequest>,
 ) -> Result<Json<Value>> {
     require(&app, &h).await?;
-    let release = release(&app, options.source)
+    let source = match options.source {
+        Some(source) => source,
+        None => load_upgrade_settings(&app).await?.source,
+    };
+    let release = release(&app, source)
         .await
         .map_err(|_| Error(axum::http::StatusCode::BAD_GATEWAY, "release_unavailable"))?;
     Ok(Json(
@@ -374,11 +450,14 @@ async fn set_update(app: &App, change: impl FnOnce(&mut Update)) {
 pub async fn upgrade(
     State(app): State<App>,
     h: HeaderMap,
-    body: Option<Json<UpgradeOptions>>,
+    body: Option<Json<UpgradeRequest>>,
 ) -> Result<Json<Value>> {
     let s = require(&app, &h).await?;
-    let mut options = body.map(|Json(options)| options).unwrap_or_default();
-    options.validate()?;
+    let options = body
+        .map(|Json(request)| request)
+        .unwrap_or_default()
+        .resolve(&app)
+        .await?;
     if app.shutdown.is_stopping() {
         return Err(Error(
             axum::http::StatusCode::SERVICE_UNAVAILABLE,
@@ -972,7 +1051,8 @@ mod tests {
         // Fallback order: direct, then the two mirrors in order.
         let direct =
             "https://github.com/Xiechengqi/gotty-hub/releases/download/v1/gotty-hub-linux-amd64";
-        let order = UpgradeOptions::default().binaries(direct);
+        assert_eq!(UpgradeOptions::default().binaries(direct), [direct]);
+        let order = candidates(direct, Source::Auto);
         assert_eq!(order[0], direct);
         assert_eq!(
             order[1],
