@@ -1,3 +1,4 @@
+mod access;
 mod admin;
 mod api;
 mod assets;
@@ -155,7 +156,13 @@ async fn serve(
             get(admin::status).post(admin::upgrade),
         )
         .route("/api/v1/admin/restart", post(admin::restart))
+        .route(
+            "/api/v1/admin/ip-rules",
+            get(admin::ip_rules_list).post(admin::ip_rules_add),
+        )
+        .route("/api/v1/admin/ip-rules/:id", delete(admin::ip_rules_remove))
         .route("/api/v1/auth/register", post(api::register))
+        .route("/api/v1/auth/auto-login", post(api::auto_login))
         .route("/api/v1/auth/password/login", post(api::password_login))
         .route("/api/v1/auth/logout", post(api::logout))
         .route("/api/v1/me", get(api::me))

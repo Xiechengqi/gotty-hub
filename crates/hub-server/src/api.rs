@@ -58,26 +58,91 @@ pub async fn password_login(
     }
     login_checked(&app, &id, &encoded, &origin).await
 }
+pub async fn auto_login(
+    State(app): State<App>,
+    origin: PublicOrigin,
+    h: HeaderMap,
+    Json(v): Json<Value>,
+) -> Result<impl IntoResponse> {
+    use axum::http::StatusCode;
+    let manual = v["manual"].as_bool() == Some(true);
+    let ip = client_ip(&h)
+        .and_then(|ip| ip.parse::<std::net::IpAddr>().ok())
+        .ok_or(Error(StatusCode::FORBIDDEN, "auto_login_unavailable"))?;
+    let rules = crate::access::rules(&app.db).await?;
+    let name = crate::access::match_user(&rules, ip)
+        .ok_or(Error(StatusCode::FORBIDDEN, "auto_login_unavailable"))?
+        .to_string();
+    if !manual && session_cookie(&h) == Some("signed-out") {
+        return Err(Error(StatusCode::CONFLICT, "auto_login_suppressed"));
+    }
+    let row: Option<(String, bool)> =
+        sqlx::query_as("SELECT id,is_admin FROM users WHERE username=?")
+            .bind(&name)
+            .fetch_optional(&app.db)
+            .await?;
+    let Some((user_id, is_admin)) = row else {
+        // Rules reference accounts by name; a renamed or missing account must
+        // fail closed rather than silently pick another identity.
+        return Err(Error(StatusCode::FORBIDDEN, "auto_login_unavailable"));
+    };
+    let raw = token();
+    let csrf = token();
+    let bound = crate::access::normalize_ip(ip).to_string();
+    sqlx::query("INSERT INTO sessions(token,user_id,csrf,expires,bound_ip) VALUES(?,?,?,?,?)")
+        .bind(hash(&raw))
+        .bind(&user_id)
+        .bind(&csrf)
+        .bind(now() + 86400 * 7)
+        .bind(&bound)
+        .execute(&app.db)
+        .await?;
+    audit(&app, &name, "login_ip", "").await;
+    let s = Session {
+        key: hash(&raw),
+        user_id,
+        username: name,
+        is_admin,
+        csrf,
+    };
+    let mut headers = HeaderMap::new();
+    headers.insert("set-cookie", session_cookie_header(&origin.0, &raw));
+    Ok((headers, Json(account(&s, &origin.0))))
+}
 pub async fn me(State(app): State<App>, h: HeaderMap, origin: PublicOrigin) -> Result<Json<Value>> {
     let s = session(&app, &h).await?;
     Ok(Json(account(&s, &origin.0)))
 }
-pub async fn logout(State(app): State<App>, h: HeaderMap) -> Result<Json<Value>> {
+fn signed_out(origin: &PublicOrigin) -> HeaderMap {
+    let mut headers = HeaderMap::new();
+    headers.insert("set-cookie", session_cookie_header(&origin.0, "signed-out"));
+    headers
+}
+
+pub async fn logout(
+    State(app): State<App>,
+    h: HeaderMap,
+    origin: PublicOrigin,
+) -> Result<impl IntoResponse> {
     let s = session(&app, &h).await?;
     sqlx::query("DELETE FROM sessions WHERE token=?")
         .bind(s.key)
         .execute(&app.db)
         .await?;
     audit(&app, &s.username, "logout", "").await;
-    Ok(Json(json!({"ok":true})))
+    Ok((signed_out(&origin), Json(json!({"ok":true}))))
 }
-pub async fn logout_all(State(app): State<App>, h: HeaderMap) -> Result<Json<Value>> {
+pub async fn logout_all(
+    State(app): State<App>,
+    h: HeaderMap,
+    origin: PublicOrigin,
+) -> Result<impl IntoResponse> {
     let s = session(&app, &h).await?;
     sqlx::query("DELETE FROM sessions WHERE user_id=?")
         .bind(s.user_id)
         .execute(&app.db)
         .await?;
-    Ok(Json(json!({"ok":true})))
+    Ok((signed_out(&origin), Json(json!({"ok":true}))))
 }
 pub async fn sessions(State(app): State<App>, h: HeaderMap) -> Result<Json<Value>> {
     let s = session(&app, &h).await?;
@@ -641,7 +706,7 @@ mod tests {
         let first = user(&app, "first").await;
         let second = user(&app, "second").await;
         for (id, secret) in [(&first, "first-session"), (&second, "second-session")] {
-            sqlx::query("INSERT INTO sessions VALUES(?,?,?,?)")
+            sqlx::query("INSERT INTO sessions(token,user_id,csrf,expires) VALUES(?,?,?,?)")
                 .bind(hash(secret))
                 .bind(id)
                 .bind("csrf")

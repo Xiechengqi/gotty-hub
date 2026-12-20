@@ -75,6 +75,78 @@ pub async fn dashboard(State(app): State<App>, h: HeaderMap) -> Result<Json<Valu
         json!({"users":users,"instances":instances,"online":devices.len(),"sessions":sessions,"offline":instances.saturating_sub(devices.len() as i64).max(0),"uptime_seconds":app.admin.started.elapsed().as_secs(),"version":env!("CARGO_PKG_VERSION"),"revision":env!("HUB_REVISION")}),
     ))
 }
+pub async fn ip_rules_list(State(app): State<App>, h: HeaderMap) -> Result<Json<Value>> {
+    require(&app, &h).await?;
+    let rules = crate::access::rules(&app.db).await?;
+    let client = client_ip(&h).map(str::to_string);
+    let matched = client
+        .as_deref()
+        .and_then(|ip| ip.parse::<std::net::IpAddr>().ok())
+        .and_then(|ip| crate::access::match_user(&rules, ip).map(str::to_string));
+    Ok(Json(json!({
+        "rules": rules.iter().map(|rule| json!({
+            "id": rule.id,
+            "cidr": crate::access::display_network(rule.network),
+            "username": rule.username,
+            "created": rule.created,
+        })).collect::<Vec<_>>(),
+        "client_ip": client,
+        "match": matched,
+    })))
+}
+
+pub async fn ip_rules_add(
+    State(app): State<App>,
+    h: HeaderMap,
+    Json(v): Json<Value>,
+) -> Result<Json<Value>> {
+    use axum::http::StatusCode;
+    let s = require(&app, &h).await?;
+    let cidr = v["cidr"].as_str().filter(|s| s.len() <= 64).ok_or(bad())?;
+    let network = crate::access::parse_network(cidr)
+        .ok_or(Error(StatusCode::BAD_REQUEST, "invalid_ip_rule"))?;
+    let name = username(v["username"].as_str().filter(|s| s.len() <= 64).ok_or(bad())?)?;
+    let exists: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM users WHERE username=?)")
+        .bind(&name)
+        .fetch_one(&app.db)
+        .await?;
+    if !exists {
+        return Err(Error(StatusCode::BAD_REQUEST, "unknown_username"));
+    }
+    sqlx::query("INSERT INTO ip_rules(id,cidr,username,created) VALUES(?,?,?,?)")
+        .bind(token())
+        .bind(crate::access::display_network(network))
+        .bind(&name)
+        .bind(now())
+        .execute(&app.db)
+        .await?;
+    crate::access::revoke_unmatched(&app.db).await?;
+    crate::api::audit(&app, &s.username, "ip_rule_add", &name).await;
+    Ok(Json(json!({"ok":true})))
+}
+
+pub async fn ip_rules_remove(
+    State(app): State<App>,
+    h: HeaderMap,
+    axum::extract::Path(id): axum::extract::Path<String>,
+) -> Result<Json<Value>> {
+    use axum::http::StatusCode;
+    let s = require(&app, &h).await?;
+    if id.len() > 64 {
+        return Err(bad());
+    }
+    let deleted = sqlx::query("DELETE FROM ip_rules WHERE id=?")
+        .bind(&id)
+        .execute(&app.db)
+        .await?;
+    if deleted.rows_affected() != 1 {
+        return Err(Error(StatusCode::NOT_FOUND, "not_found"));
+    }
+    crate::access::revoke_unmatched(&app.db).await?;
+    crate::api::audit(&app, &s.username, "ip_rule_remove", "").await;
+    Ok(Json(json!({"ok":true})))
+}
+
 pub async fn logs(State(app): State<App>, h: HeaderMap) -> Result<Json<Value>> {
     require(&app, &h).await?;
     use tokio::io::{AsyncReadExt, AsyncSeekExt};

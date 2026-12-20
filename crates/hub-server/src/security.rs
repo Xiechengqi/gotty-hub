@@ -97,22 +97,36 @@ pub struct Session {
     pub is_admin: bool,
     pub csrf: String,
 }
-pub async fn session(app: &App, headers: &HeaderMap) -> Result<Session> {
-    let cookie = headers
-        .get("cookie")
-        .and_then(|x| x.to_str().ok())
-        .unwrap_or("");
-    let value = cookie
+pub fn session_cookie(headers: &HeaderMap) -> Option<&str> {
+    let cookie = headers.get("cookie").and_then(|x| x.to_str().ok())?;
+    cookie
         .split(';')
         .find_map(|c| c.trim().strip_prefix("hub_session="))
+}
+
+/// Resolved by the origin middleware from the peer address and forwarding
+/// headers; absence means the chain was untrustworthy and IP-bound sessions
+/// must fail closed.
+pub fn client_ip(headers: &HeaderMap) -> Option<&str> {
+    headers.get("x-hub-client-ip").and_then(|x| x.to_str().ok())
+}
+
+pub async fn session(app: &App, headers: &HeaderMap) -> Result<Session> {
+    let value = session_cookie(headers)
         .ok_or(Error(StatusCode::UNAUTHORIZED, "authentication_required"))?;
     let key = hash(value);
-    let row = sqlx::query("SELECT s.user_id,u.username,u.is_admin,s.csrf FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.token=? AND s.expires>?")
+    let row = sqlx::query("SELECT s.user_id,u.username,u.is_admin,s.csrf,s.bound_ip FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.token=? AND s.expires>?")
         .bind(&key)
         .bind(now())
         .fetch_optional(&app.db)
         .await?
         .ok_or(Error(StatusCode::UNAUTHORIZED, "authentication_required"))?;
+    if let Some(bound) = row.get::<Option<&str>, _>("bound_ip") {
+        // IP-whitelist sessions never outlive the network they were issued to.
+        if client_ip(headers) != Some(bound) {
+            return Err(Error(StatusCode::UNAUTHORIZED, "authentication_required"));
+        }
+    }
     Ok(Session {
         key,
         user_id: row.get("user_id"),
@@ -130,15 +144,20 @@ pub async fn guard(State(app): State<App>, request: Request, next: Next) -> Resp
     let public = matches!(
         path,
         "/api/v1/auth/register"
+            | "/api/v1/auth/auto-login"
             | "/api/v1/auth/password/login"
             | "/api/v1/instances/register"
             | "/connector/v1/name"
     );
     if public {
-        let ip = request
-            .extensions()
-            .get::<axum::extract::ConnectInfo<std::net::SocketAddr>>()
-            .map(|v| v.0.ip().to_string())
+        let ip = client_ip(request.headers())
+            .map(str::to_string)
+            .or_else(|| {
+                request
+                    .extensions()
+                    .get::<axum::extract::ConnectInfo<std::net::SocketAddr>>()
+                    .map(|v| v.0.ip().to_string())
+            })
             .unwrap_or_else(|| "local".into());
         if let Err(e) = limit(&app, format!("public:{ip}"), 100).await {
             return e.into_response();
@@ -195,6 +214,19 @@ pub async fn guard(State(app): State<App>, request: Request, next: Next) -> Resp
 pub fn account(s: &Session, origin: &str) -> Value {
     json!({"id":s.user_id,"username":s.username,"csrf":s.csrf,"hub_address":origin,"is_admin":s.is_admin})
 }
+pub fn session_cookie_header(origin: &str, value: &str) -> axum::http::HeaderValue {
+    format!(
+        "hub_session={value}; Path=/; HttpOnly; SameSite=Strict; Max-Age=604800{}",
+        if origin.starts_with("https://") {
+            "; Secure"
+        } else {
+            ""
+        }
+    )
+    .parse()
+    .unwrap()
+}
+
 pub async fn login_checked(
     app: &App,
     user_id: &str,
@@ -222,19 +254,7 @@ pub async fn login_checked(
     };
     crate::api::audit(app, &s.username, "login", "").await;
     let mut headers = HeaderMap::new();
-    headers.insert(
-        "set-cookie",
-        format!(
-            "hub_session={raw}; Path=/; HttpOnly; SameSite=Strict; Max-Age=604800{}",
-            if origin.starts_with("https://") {
-                "; Secure"
-            } else {
-                ""
-            }
-        )
-        .parse()
-        .unwrap(),
-    );
+    headers.insert("set-cookie", session_cookie_header(origin, &raw));
     Ok((headers, Json(account(&s, origin))))
 }
 pub async fn sync_admin(db: &sqlx::SqlitePool, password: &str) -> anyhow::Result<()> {

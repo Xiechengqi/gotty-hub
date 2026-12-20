@@ -89,6 +89,51 @@ impl Policy {
     }
 }
 
+impl Policy {
+    /// Resolve the client address behind explicitly trusted proxies.
+    ///
+    /// A direct peer outside the proxy list is the client itself. A trusted
+    /// peer must supply exactly one well-formed X-Forwarded-For; the chain is
+    /// walked right to left and trust ends at the first untrusted hop, so
+    /// forged left-most entries cannot smuggle an address. Anything unusual —
+    /// missing, duplicated, oversized or malformed values — yields None and
+    /// every IP-dependent decision must fail closed.
+    pub fn client_ip(&self, headers: &HeaderMap, peer: Option<SocketAddr>) -> Option<IpAddr> {
+        let peer = crate::access::normalize_ip(peer?.ip());
+        let trusted = |ip: &IpAddr| self.trusted.iter().any(|network| network.contains(ip));
+        if !trusted(&peer) {
+            return Some(peer);
+        }
+        let mut values = headers.get_all("x-forwarded-for").iter();
+        let value = values.next()?.to_str().ok()?;
+        if values.next().is_some() || value.len() > 2048 {
+            return None;
+        }
+        let hops: Vec<_> = value.split(',').collect();
+        if hops.len() > 32 {
+            return None;
+        }
+        // Validate the entire chain before selecting the first untrusted hop.
+        let hops: Option<Vec<_>> = hops
+            .into_iter()
+            .map(|hop| {
+                hop.trim()
+                    .parse::<IpAddr>()
+                    .ok()
+                    .map(crate::access::normalize_ip)
+            })
+            .collect();
+        let mut current = peer;
+        for hop in hops?.into_iter().rev() {
+            if !trusted(&current) {
+                break;
+            }
+            current = hop;
+        }
+        Some(current)
+    }
+}
+
 pub fn parse_network(value: &str) -> anyhow::Result<IpNet> {
     value
         .parse::<IpNet>()
@@ -209,6 +254,12 @@ pub async fn headers(State(app): State<App>, mut request: Request, next: Next) -
     };
     let secure = origin.secure();
     let csp = app.assets.csp(&origin);
+    request.headers_mut().remove("x-hub-client-ip");
+    if let Some(ip) = app.addresses.client_ip(request.headers(), peer) {
+        request
+            .headers_mut()
+            .insert("x-hub-client-ip", ip.to_string().parse().unwrap());
+    }
     request.extensions_mut().insert(origin);
     let mut response = next.run(request).await;
     if terminal_upgrade && response.status() != StatusCode::SWITCHING_PROTOCOLS {
@@ -237,6 +288,68 @@ mod tests {
     use super::*;
     fn policy() -> Policy {
         Policy::new(&config::Config::default()).unwrap()
+    }
+    fn peer(ip: &str) -> Option<SocketAddr> {
+        Some(SocketAddr::new(ip.parse().unwrap(), 5000))
+    }
+    fn xff(value: &str) -> HeaderMap {
+        let mut headers = HeaderMap::new();
+        headers.insert("x-forwarded-for", value.parse().unwrap());
+        headers
+    }
+    #[test]
+    fn client_ip_walks_only_trusted_chain_prefixes_and_fails_closed() {
+        let policy = policy();
+        // An untrusted peer is the client itself; forwarding headers are noise.
+        assert_eq!(
+            policy.client_ip(&xff("10.0.0.1"), peer("192.0.2.10")),
+            Some("192.0.2.10".parse().unwrap())
+        );
+        assert_eq!(
+            policy.client_ip(&HeaderMap::new(), peer("192.0.2.10")),
+            Some("192.0.2.10".parse().unwrap())
+        );
+        // Loopback is trusted by default: without a forwarding header there is
+        // no client address at all, and a self-referential chain still ends at
+        // the loopback peer.
+        assert_eq!(policy.client_ip(&HeaderMap::new(), peer("127.0.0.1")), None);
+        assert_eq!(
+            policy.client_ip(&xff("198.51.100.7"), peer("127.0.0.1")),
+            Some("198.51.100.7".parse().unwrap())
+        );
+        // The first untrusted hop from the right wins; forged left entries
+        // beyond it are never reachable.
+        assert_eq!(
+            policy.client_ip(&xff("127.0.0.1, 203.0.113.9"), peer("127.0.0.1")),
+            Some("203.0.113.9".parse().unwrap())
+        );
+        // IPv4-mapped IPv6 peers and hops normalize to the same address space.
+        assert_eq!(
+            policy.client_ip(&xff("::ffff:198.51.100.7"), peer("::ffff:127.0.0.1")),
+            Some("198.51.100.7".parse().unwrap())
+        );
+        for garbage in ["garbage", "198.51.100.7,", "198.51.100.7:8088", ""] {
+            assert_eq!(
+                policy.client_ip(&xff(garbage), peer("127.0.0.1")),
+                None,
+                "{garbage}"
+            );
+        }
+        // Duplicated forwarding headers are ambiguous and fail closed.
+        let mut two = xff("198.51.100.7");
+        two.append("x-forwarded-for", "198.51.100.8".parse().unwrap());
+        assert_eq!(policy.client_ip(&two, peer("127.0.0.1")), None);
+    }
+    #[test]
+    fn client_ip_never_consults_forwarding_when_proxies_are_disabled() {
+        let mut config = config::Config::default();
+        config.trusted_proxies = Some(vec![]);
+        let policy = Policy::new(&config).unwrap();
+        assert_eq!(
+            policy.client_ip(&xff("198.51.100.7"), peer("127.0.0.1")),
+            Some("127.0.0.1".parse().unwrap()),
+            "with no trusted proxies the peer itself is always the client"
+        );
     }
     #[test]
     fn websocket_csp_sources_are_explicit_and_limited_to_the_validated_authority() {

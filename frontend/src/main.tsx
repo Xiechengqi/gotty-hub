@@ -11,7 +11,7 @@ import { cx } from '@/utils/cx';
 import { initialLocale, translate, type MessageKey } from './i18n';
 import '@/styles/globals.css';
 import './app.css';
-import {api,useAccount,type Account} from './api';
+import {api,APIError,useAccount,type Account} from './api';
 import {AdminPanel} from './Admin';
 import {type SettingsAction} from './SettingsMenu';
 import {errorText} from './errors';
@@ -129,9 +129,23 @@ function App() {
     activeAccount.current=value?.id??null;useAccount(value);setAccount(value);setAuthLoading(false);
   }
   function fail(error:unknown){setApiError(errorText(error instanceof Error?error.message:String(error),locale))}
+  async function reenter(){
+    try{const value=await api<Account>('/me');acceptAccount(value);return true}catch{/* no session yet */}
+    try{
+      const value=await api<Account>('/auth/auto-login',{manual:false});
+      acceptAccount(value);return true;
+    }catch(error){
+      if(error instanceof APIError&&error.code==='auto_login_suppressed')setIpLogin(true);
+      return false;
+    }
+  }
   useEffect(()=>{
     if(preview)return;
-    api<Account>('/me').then(acceptAccount).catch(()=>{setAuthLoading(false);setPanel('login')});
+    let cancelled=false;
+    (async()=>{
+      if(!(await reenter())&&!cancelled){setAuthLoading(false);setPanel('login')}
+    })();
+    return()=>{cancelled=true};
   },[]);
   useEffect(()=>{
     if(preview||!account)return;
@@ -167,7 +181,11 @@ function App() {
       revision=Number((event as MessageEvent).data);
       if(ready&&Number.isSafeInteger(revision))workspaceSync.sync(revision);
     });
-    events.onerror=()=>{if(!disposed)api('/me').catch(()=>{if(!disposed){acceptAccount(null);setPanel('login')}})};
+    events.onerror=()=>{if(!disposed)api('/me').catch(async()=>{
+      if(disposed)return;
+      if(await reenter())return;
+      acceptAccount(null);setPanel('login');
+    })};
     window.addEventListener('online',retry);
     window.addEventListener('focus',retry);
     return()=>{
@@ -342,6 +360,14 @@ function App() {
   const [notice,setNotice] = useState<MessageKey|null>(null);
   const [username,setUsername] = useState('');
   const [authMode,setAuthMode] = useState<'login'|'register'|'recover'>(()=>new URLSearchParams(location.search).get('auth')==='register'?'register':'login');
+  const [ipLogin,setIpLogin] = useState(false);
+  async function enterByIp(){
+    setError(null);setApiError('');setBusy(true);
+    try{
+      const value=await api<Account>('/auth/auto-login',{manual:true});
+      acceptAccount(value);setPanel('');setPassword('');
+    }catch(error){fail(error)}finally{setBusy(false)}
+  }
   const [password,setPassword] = useState('');
   const [confirmation,setConfirmation] = useState('');
   const [showPassword,setShowPassword] = useState(false);
@@ -378,7 +404,10 @@ function App() {
   async function signOut(path:string,method?:string){
     if(preview){closePanel();setNotice('signOutPreview');return}
     setBusy(true);setApiError('');
-    try{await api(path,{},method);acceptAccount(null);setInstances([]);setAuthMode('login');setPanel('login')}catch(error){fail(error)}finally{setBusy(false)}
+    try{
+      await api(path,{},method);acceptAccount(null);setInstances([]);setAuthMode('login');setPanel('login');
+      try{await api<Account>('/auth/auto-login',{manual:false});}catch(error){if(error instanceof APIError&&error.code==='auto_login_suppressed')setIpLogin(true)}
+    }catch(error){fail(error)}finally{setBusy(false)}
   }
   function settings(action:SettingsAction){if(action==='terminal'){setTerminalSettingsOpen(true)}else if(action==='console'){setApiError('');setAdminOpen(true)}else showPanel(action)}
   async function submitAuth(){
@@ -467,6 +496,7 @@ function App() {
           <Input label={t('username')} autoComplete="username" value={username} onChange={v=>{setUsername(v);setError(null)}} hint={authMode==='register'?t('usernameHint'):undefined} isRequired/>
           <div className="password-field"><Input label={t('password')} type={showPassword?'text':'password'} autoComplete={authMode==='register'?'new-password':'current-password'} value={password} onChange={v=>{setPassword(v);setError(null)}} isRequired/><Button className="password-toggle quiet-button" variant="ghost" iconOnly leadingIcon={showPassword?RiEyeOffLine:RiEyeLine} aria-label={t(showPassword?'hidePassword':'showPassword')} onClick={()=>setShowPassword(!showPassword)}/></div>
           {authMode==='register'&&<p className="text-caption-1-regular text-text-secondary">{t('registrationPasswordHint')}</p>}{errorMessage}<Button className="primary-action auth-submit" disabled={busy} type="submit" trailingIcon={RiArrowRightLine}>{t(authMode==='register'?'register':'login')}</Button>
+          {ipLogin&&authMode==='login'&&<Button variant="secondary" className="auth-submit" disabled={busy} type="button" onClick={enterByIp}>{t('ipLogin')}</Button>}
           <div className="auth-links"><Button variant="ghost" className="quiet-button" onClick={()=>{setAuthMode(authMode==='register'?'login':'register');setError(null);setApiError('');setPassword('')}}>{t(authMode==='register'?'haveAccount':'createAccount')}</Button><Button variant="ghost" className="quiet-button" onClick={()=>{setAuthMode('recover');setError(null);setApiError('');setPassword('')}}>{t('forgot')}</Button></div>
         </>
         {preview&&<p className="auth-footnote text-caption-1-regular">{t('demoAuth')}</p>}

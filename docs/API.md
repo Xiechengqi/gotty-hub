@@ -2,7 +2,7 @@
 
 API 基路径 `/api/v1`，JSON 请求和响应；错误统一 `{ "error": "invalid_request|forbidden|origin_mismatch|invalid_proxy_headers|server_shutting_down|authentication_required|rate_limit|password_length|invalid_username|username_taken|user_not_found|instance_name_exists|registration_expired|rotation_pending|config_write_failed|database_error" }`，结合 HTTP 状态处理。未知字段不授予权限。OpenAPI 路径目录见 [openapi.json](openapi.json)，设备帧结构见 [connector-v1.schema.json](connector-v1.schema.json)。动态业务校验以服务端及端到端测试为准。
 
-外部地址随每次请求识别，支持任意指向 Hub 的域名或 IP；旧 --origin / HUB_ORIGIN / config.origin 接受但忽略。authority 使用 Host，仅实际 socket 对端可信时允许单值 X-Forwarded-Host 覆盖。浏览器 Origin 可确定 HTTP/HTTPS，但规范化后的域名和端口必须匹配该 authority；前端所有 API 发送 X-Hub-Origin（当前 location.origin），用于没有 Origin 的同源 GET，该值也须匹配 authority 且不能与 Origin 冲突。终端 WS 必须提供真正的 Origin。无浏览器来源时 scheme 使用可信 X-Forwarded-Proto 或 HTTP。默认仅信任回环代理，不采信 X-Forwarded-For，不解析 Forwarded，拒绝可信代理的重复或逗号链头（400 `invalid_proxy_headers`）。来源错误返回403 `origin_mismatch`，密码错误返回401 `invalid_credentials`；Cookie Secure、HSTS及登录和 `/me` 的 `hub_address` 共用该外部地址。详情见 [OPERATIONS.md](OPERATIONS.md)。
+外部地址随每次请求识别，支持任意指向 Hub 的域名或 IP；旧 --origin / HUB_ORIGIN / config.origin 接受但忽略。authority 使用 Host，仅实际 socket 对端可信时允许单值 X-Forwarded-Host 覆盖。浏览器 Origin 可确定 HTTP/HTTPS，但规范化后的域名和端口必须匹配该 authority；前端所有 API 发送 X-Hub-Origin（当前 location.origin），用于没有 Origin 的同源 GET，该值也须匹配 authority 且不能与 Origin 冲突。终端 WS 必须提供真正的 Origin。无浏览器来源时 scheme 使用可信 X-Forwarded-Proto 或 HTTP。默认仅信任回环代理，地址/主机名识别不采信 X-Forwarded-For、不解析 Forwarded，拒绝可信代理的重复或逗号链头（400 `invalid_proxy_headers`）；X-Forwarded-For 仅用于 IP 白名单与匿名限速的客户端地址解析，且同样拒绝歧义链。来源错误返回403 `origin_mismatch`，密码错误返回401 `invalid_credentials`；Cookie Secure、HSTS及登录和 `/me` 的 `hub_address` 共用该外部地址。详情见 [OPERATIONS.md](OPERATIONS.md)。
 
 ## 认证
 
@@ -11,6 +11,8 @@ API 基路径 `/api/v1`，JSON 请求和响应；错误统一 `{ "error": "inval
 `POST /auth/password/login`：`{username,password}`；错误凭据返回401 `invalid_credentials`。管理员固定用户名 `admin`，首次监听前创建，密码取本次有效CLI/环境/config，非空且不超过256字节。`GET /me` 返回 `id,username,csrf,hub_address,is_admin`。
 
 后续写操作带 `X-CSRF-Token` 和 `Content-Type: application/json`；浏览器 Origin 按上述同源规则校验。会话使用HttpOnly SameSite Cookie，HTTPS时设置Secure。`PUT /me/password`：`{password}` 撤销旧会话并返回新会话，admin同时更新私有config；启动参数仍具有最高优先级。`POST /auth/logout`退出当前；`DELETE /me/sessions`退出全部；`GET /me/sessions`列出到期时间。权限和会话每500ms复查。忘记密码使用服务器本机 `users reset-password --username USER` 命令。
+
+`POST /auth/auto-login`：`{manual:boolean}`，IP 白名单免密入口，匿名限速与注册/登录一致。客户端地址命中规则时签发绑定该地址的会话并返回与登录相同的账号结构；未命中或地址不可解析返回403 `auto_login_unavailable`。携带 `signed-out` 标记且 `manual:false` 时返回409 `auto_login_suppressed`；`manual:true` 忽略抑制。退出登录的响应会写入 `signed-out` Cookie 标记。规则管理仅管理员：`GET /admin/ip-rules` 返回 `{rules:[{id,cidr,username,created}],client_ip,match}`；`POST /admin/ip-rules` `{cidr,username}` 校验网络格式（400 `invalid_ip_rule`）与账号存在性（400 `unknown_username`）；`DELETE /admin/ip-rules/:id` 删除并立即撤销其签发的免密会话。客户端地址仅在 socket 对端属于 trusted_proxies 时经 X-Forwarded-For 从右向左解析，失败一律关闭而非回退。
 
 ## 工作台与授权
 

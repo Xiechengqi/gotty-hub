@@ -32,6 +32,7 @@ with tempfile.TemporaryDirectory(prefix='gotty-hub-integration-') as tmp:
    wait(gotty)
    subprocess.run(['node',str(root/'tests/smoke.cjs')],cwd=root,env=env,check=True,timeout=120)
    subprocess.run(['node',str(root/'tests/security.cjs')],cwd=root,env=env,check=True,timeout=120)
+   subprocess.run(['node',str(root/'tests/ip-access.cjs')],cwd=root,env=env,check=True,timeout=120)
    def stage(name):subprocess.run(['node',str(root/'tests/recovery.cjs'),name],cwd=root,env=env,check=True,timeout=60)
    def watch():
     ready=pathlib.Path(env['GOTTY_TEST_STATE']+'.watch-ready');ready.unlink(missing_ok=True)
