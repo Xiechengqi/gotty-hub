@@ -137,11 +137,41 @@ export function RealTerminal({id, writable, visible, focused, admission, locale,
     term.loadAddon(fit); term.loadAddon(new WebLinksAddon()); term.loadAddon(new Unicode11Addon()); term.unicode.activeVersion = '11';
     try {term.loadAddon(new ImageAddon());} catch { /* Text renderer remains usable. */ }
     term.open(host.current); term.textarea?.setAttribute('autocomplete', 'off');
-    const viewport = new ViewportFollow(term, host.current, setFollowing);
+    const element = host.current;
+    const viewport = new ViewportFollow(term, element, setFollowing);
+    // A desktop split can own a grid narrower than a landscape phone.
+    // Scale only the drawing layer. FitAddon must still measure the original
+    // cells and host, and keyboard avoidance translates the host separately.
+    const screen = element.querySelector<HTMLElement>('.xterm-screen');
+    const landscapeTouch = window.matchMedia?.('(pointer: coarse) and (orientation: landscape)');
+    let desktopGrid = false;
+    const fitDesktopGrid = () => {
+      const root = term.element;
+      if (!screen || !root) return;
+      // Computed width excludes our transform and preserves fractional cells.
+      const width = desktopGrid && landscapeTouch?.matches ? parseFloat(getComputedStyle(screen).width) : 0;
+      const scale = width > 0 ? element.clientWidth / width : 1;
+      const targetWidth = scale > 1 ? `${width}px` : '';
+      const transform = scale > 1 ? `scale(${scale})` : '';
+      if (root.style.transform === transform && root.style.width === targetWidth) return;
+      root.style.width = targetWidth;
+      root.style.transformOrigin = transform ? 'top left' : '';
+      root.style.transform = transform;
+      viewport.layout();
+    };
+    const drawingObserver = new ResizeObserver(fitDesktopGrid);
+    const watchDesktopGrid = () => {
+      drawingObserver.disconnect();
+      if (screen && desktopGrid && landscapeTouch?.matches) {
+        drawingObserver.observe(screen);
+        drawingObserver.observe(element);
+      }
+      fitDesktopGrid();
+    };
+    landscapeTouch?.addEventListener('change', watchDesktopGrid);
     const presentation = new InitialPresentation(host.current, writable, viewport.layout);
     const parsed = term.onWriteParsed(presentation.outputParsed);
     setTerminal(term);
-    const element = host.current;
     const media = writable ? new MediaController({
       terminal: term, container: element, send: json => mediaSender(json),
       notify: (msg, timeout) => showMessage(msg, timeout),
@@ -255,6 +285,10 @@ export function RealTerminal({id, writable, visible, focused, admission, locale,
         if (Number.isInteger(cols) && cols > 0 && cols <= 4096 && Number.isInteger(rows) && rows > 0 && rows <= 4096) {
           serverSize = {cols, rows};
           if (term.cols !== cols || term.rows !== rows) viewport.changeLayout(() => term.resize(cols, rows));
+          if (desktopGrid !== (value.leaderDevice === 'desktop')) {
+            desktopGrid = value.leaderDevice === 'desktop';
+            watchDesktopGrid();
+          }
         }
         presentation.geometry(value);
       },
@@ -338,6 +372,7 @@ export function RealTerminal({id, writable, visible, focused, admission, locale,
       media?.dispose(); if (aliveTerm.current === term) aliveTerm.current = undefined; uploadAbort.current?.abort(); uploadAbort.current = undefined; setUpload(undefined); clearTimeout(messageTimer); cancelAnimationFrame(fitFrame); voice?.close(); zmodem?.dispose();
       window.visualViewport?.removeEventListener('resize', viewportChanged); window.visualViewport?.removeEventListener('scroll', viewportChanged); controller.current = undefined; clearInterval(interval);
       document.removeEventListener('visibilitychange', report); window.removeEventListener('focus', report); window.removeEventListener('blur', report); document.removeEventListener('focusin', report);
+      drawingObserver.disconnect(); landscapeTouch?.removeEventListener('change', watchDesktopGrid);
       stop(); unbindPaste(); reportPaste(id, nameRef.current, undefined); observer.disconnect(); subscription.dispose(); binary.dispose(); selection.dispose(); osc.dispose(); parsed.dispose(); presentation.dispose(); viewport.dispose(); term.dispose();
       document.fonts?.removeEventListener('loadingdone',measure);
     };
