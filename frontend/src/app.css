@@ -27,6 +27,13 @@ html,body{margin:0;overflow-x:clip}body{background:var(--color-background-primar
 .real-terminal{position:relative;display:flex;flex-direction:column;flex:1;min-height:0;background:var(--color-terminal-background);color:var(--color-terminal-foreground)}
 .real-terminal .xterm .xterm-viewport{background:var(--color-terminal-background)}
 .xterm-host{position:relative;flex:1;min-height:0;overflow:auto;overflow-anchor:none;padding-block-end:env(safe-area-inset-bottom);box-sizing:border-box;transition:transform .18s ease}
+@media (any-pointer:fine){
+  .xterm-host::-webkit-scrollbar{height:calc(var(--spacing) * 2);width:calc(var(--spacing) * 2)}
+  .xterm-host::-webkit-scrollbar-thumb{background:color-mix(in srgb,var(--color-terminal-foreground) 42%,transparent);border-radius:var(--radius-md)}
+  .xterm-host::-webkit-scrollbar-thumb:hover{background:var(--color-terminal-foreground)}
+  .xterm-host::-webkit-scrollbar-corner{background:var(--color-terminal-background)}
+}
+.xterm-host[data-panning],.xterm-host[data-panning] .xterm{cursor:grabbing;user-select:none}
 @media (prefers-reduced-motion:reduce){.xterm-host{transition:none}}
 .xterm-host[data-terminal-presented=false] .xterm-screen{visibility:hidden}
 .xterm-host[data-terminal-presented=false] .xterm-helpers{visibility:visible}

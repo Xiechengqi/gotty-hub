@@ -14,12 +14,77 @@ use hub_protocol::{Frame, MAX_MESSAGE, MAX_STREAMS, QUEUE};
 use serde_json::{json, Value};
 use sqlx::Row;
 use std::{collections::HashMap, sync::Arc, time::Duration};
-use tokio::sync::{mpsc, Mutex};
+use tokio::{
+    sync::{mpsc, Mutex},
+    time::Instant,
+};
 use tracing::Instrument;
+
+pub struct BrowserStream {
+    sender: mpsc::Sender<Message>,
+    viewport: Option<Viewport>,
+}
+
+// Keep the measurement on the authenticated stream. Closing or replacing a
+// connection removes its contribution along with its output queue.
+#[derive(Clone, Copy)]
+struct Viewport {
+    columns: u16,
+    measured: Instant,
+}
+
+impl Viewport {
+    fn read(body: &str, measured: Instant) -> Option<Self> {
+        #[derive(serde::Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Report {
+            local_columns: u16,
+            columns: u16,
+            rows: u16,
+            visible: bool,
+            page_visible: bool,
+            pane_visible: bool,
+            presence: bool,
+        }
+
+        // Only the browser's unmodified capacity counts. "columns" can
+        // already include another pane's width and would prevent shrinking.
+        let report: Report = serde_json::from_str(body).ok()?;
+        (report.presence
+            && report.visible
+            && report.page_visible
+            && report.pane_visible
+            && (1..=4096).contains(&report.rows)
+            && (1..=4096).contains(&report.columns)
+            && (1..=report.columns).contains(&report.local_columns))
+        .then_some(Self {
+            columns: report.local_columns,
+            measured,
+        })
+    }
+
+    fn fresh(&self, now: Instant) -> bool {
+        // Match GoTTY's adaptive presence TTL, even for a suspended browser
+        // whose WebSocket transport still responds to pings.
+        now.duration_since(self.measured) < Duration::from_secs(15)
+    }
+}
+
+fn peer_columns(streams: &HashMap<String, BrowserStream>, stream: &str, now: Instant) -> u16 {
+    streams
+        .iter()
+        .filter(|(key, _)| key.as_str() != stream)
+        .filter_map(|(_, s)| s.viewport)
+        .filter(|v| v.fresh(now))
+        .map(|v| v.columns)
+        .max()
+        .unwrap_or(0)
+}
+
 #[derive(Clone)]
 pub struct Device {
     pub tx: mpsc::Sender<Frame>,
-    pub streams: Arc<Mutex<HashMap<String, mpsc::Sender<Message>>>>,
+    pub streams: Arc<Mutex<HashMap<String, BrowserStream>>>,
     pub generation: String,
     pub color: String,
     pub revision: u64,
@@ -112,7 +177,7 @@ async fn device(app: App, id: String, mut socket: WebSocket) {
     }
     let generation = token();
     let (tx, mut rx) = mpsc::channel::<Frame>(QUEUE);
-    let streams = Arc::new(Mutex::new(HashMap::<String, mpsc::Sender<Message>>::new()));
+    let streams = Arc::new(Mutex::new(HashMap::new()));
     let device = Device {
         tx: tx.clone(),
         streams: streams.clone(),
@@ -160,9 +225,9 @@ async fn device(app: App, id: String, mut socket: WebSocket) {
               let revision=f.data["revision"].as_u64().unwrap_or(0);let color=f.data["color"].as_str().unwrap_or("");
               if revision>d.revision&&["red","gray","yellow","green"].contains(&color){d.revision=revision;d.color=color.into()}
              }},
-             "asr_data"=>{let sender=streams.lock().await.get(&f.stream).cloned();if let Some(sender)=sender{let message=if f.data["binary"]==true{STANDARD.decode(f.data["payload"].as_str().unwrap_or("")).ok().map(Message::Binary)}else{f.data["payload"].as_str().map(|s|Message::Text(s.into()))};if let Some(message)=message{if sender.try_send(message).is_err(){streams.lock().await.remove(&f.stream);let _=tx.try_send(Frame::new("close",&f.stream,json!({})));}}}},
-             "control_result"=>{let sender=streams.lock().await.get(&f.stream).cloned();if let Some(sender)=sender{if sender.try_send(Message::Text(json!({"control_result":f.data}).to_string())).is_err(){streams.lock().await.remove(&f.stream);let _=tx.try_send(Frame::new("close",&f.stream,json!({})));}}},
-             "data"=>{if let Some(data)=f.data.as_str(){let sender=streams.lock().await.get(&f.stream).cloned();if let Some(sender)=sender{
+             "asr_data"=>{let sender=streams.lock().await.get(&f.stream).map(|s|s.sender.clone());if let Some(sender)=sender{let message=if f.data["binary"]==true{STANDARD.decode(f.data["payload"].as_str().unwrap_or("")).ok().map(Message::Binary)}else{f.data["payload"].as_str().map(|s|Message::Text(s.into()))};if let Some(message)=message{if sender.try_send(message).is_err(){streams.lock().await.remove(&f.stream);let _=tx.try_send(Frame::new("close",&f.stream,json!({})));}}}},
+             "control_result"=>{let sender=streams.lock().await.get(&f.stream).map(|s|s.sender.clone());if let Some(sender)=sender{if sender.try_send(Message::Text(json!({"control_result":f.data}).to_string())).is_err(){streams.lock().await.remove(&f.stream);let _=tx.try_send(Frame::new("close",&f.stream,json!({})));}}},
+             "data"=>{if let Some(data)=f.data.as_str(){let sender=streams.lock().await.get(&f.stream).map(|s|s.sender.clone());if let Some(sender)=sender{
               // A full-screen TUI burst (vim, htop) can momentarily fill the
               // per-stream queue; wait briefly before dropping the stream.
               if tokio::time::timeout(Duration::from_secs(5),sender.send(Message::Text(data.into()))).await.map(|v|v.is_err()).unwrap_or(true){
@@ -280,7 +345,13 @@ async fn browser(app: App, id: String, s: Session, mut socket: WebSocket) {
             close_browser(&app, &mut socket, 1013, "Instance connection limit reached").await;
             return;
         }
-        streams.insert(stream.clone(), tx);
+        streams.insert(
+            stream.clone(),
+            BrowserStream {
+                sender: tx,
+                viewport: None,
+            },
+        );
     }
     if device.tx.try_send(Frame::new("open",&stream,json!({"channel":channel,"role":role,"epoch":auth["epoch"],"offset":auth["offset"],"client_key":terminal_client_key(&s.user_id,&auth),"replay_version":auth["replay_version"],"sequence":auth["sequence"],"writable":role!="observer"&&device.capabilities["write"]==true}))).is_err(){
         device.streams.lock().await.remove(&stream);
@@ -297,6 +368,7 @@ async fn browser(app: App, id: String, s: Session, mut socket: WebSocket) {
     let mut closure = (1011, "Terminal transport interrupted");
     let mut peer_close_code = None;
     let mut audio_bytes = 0usize;
+    let mut last_peer_columns = None;
     let mut files = crate::file_range::Relay::default();
     let scope = hash(&format!("{}:{}", s.user_id, id));
     let browse = !asr && role != "observer" && device.capabilities["write"] == true;
@@ -313,6 +385,16 @@ async fn browser(app: App, id: String, s: Session, mut socket: WebSocket) {
               if access(&app,&s,&id,version).await.is_none(){closure=(1008,"Authentication or instance access denied");break}
               if app.devices.lock().await.get(&id).map(|d|d.generation.clone())!=Some(device.generation.clone()){closure=(1013,"Instance offline");break}
               if device.tx.is_closed(){closure=(1013,"Instance offline");break}
+              if let Some(previous) = last_peer_columns {
+               let columns = peer_columns(&*device.streams.lock().await, &stream, Instant::now());
+               if columns != previous {
+                // Ask the browser to measure again. Never replay a resize on
+                // its behalf, which would renew a frozen controller's lease.
+                let hint = Message::Text(json!({"peer_columns":columns}).to_string());
+                if !matches!(tokio::time::timeout(Duration::from_secs(10), sink.send(hint)).await, Ok(Ok(()))) {break}
+                last_peer_columns = Some(columns);
+               }
+              }
              },
              _=heartbeat.tick()=>{
               if last.elapsed()>Duration::from_secs(45){closure=(1001,"Heartbeat timed out");break}
@@ -342,6 +424,16 @@ async fn browser(app: App, id: String, s: Session, mut socket: WebSocket) {
                let writable=role!="observer"&&device.capabilities["write"]==true;
                if !b"1234567".contains(&kind){closure=(1008,"Terminal action not allowed");break}
                if !writable && !b"24".contains(&kind){closure=(1008,"Terminal action not allowed");break}
+               if kind==b'3' {
+                let viewport = Viewport::read(&t[1..], Instant::now());
+                // Only clients sending localColumns understand width hints.
+                // Keep them subscribed when hidden so a retained controller
+                // can return without first requesting a narrower grid.
+                if viewport.is_some() {last_peer_columns.get_or_insert(0);}
+                if let Some(client) = device.streams.lock().await.get_mut(&stream) {
+                 client.viewport = viewport;
+                }
+               }
                if browse&&kind==b'6'{files.control(&app,&t[1..]).await;}
                if kind==b'5' && (device.capabilities["paste"]!=true || t.len()>8193){closure=(1008,"Terminal action not allowed");break}
                // A bounded paste window can wait for queue space without
@@ -451,6 +543,47 @@ fn terminal_client_key(user: &str, auth: &Value) -> String {
 #[cfg(test)]
 mod control_tests {
     use super::*;
+
+    #[test]
+    fn width_uses_live_peer_measurements_and_forgets_disconnected_streams() {
+        let now = Instant::now();
+        let stream = |columns, measured| BrowserStream {
+            sender: mpsc::channel(1).0,
+            viewport: Some(Viewport { columns, measured }),
+        };
+        let renewed = now + Duration::from_secs(10);
+        let mut streams = HashMap::from([
+            ("pane".into(), stream(76, renewed)),
+            ("phone".into(), stream(99, renewed)),
+            ("wide".into(), stream(160, now)),
+        ]);
+        assert_eq!(peer_columns(&streams, "pane", renewed), 160);
+        assert_eq!(peer_columns(&streams, "wide", renewed), 99);
+        let expired = now + Duration::from_secs(15);
+        assert_eq!(peer_columns(&streams, "pane", expired), 99);
+        assert_eq!(peer_columns(&streams, "wide", expired), 99);
+        streams.remove("phone");
+        assert_eq!(peer_columns(&streams, "pane", expired), 0);
+    }
+
+    #[test]
+    fn shared_columns_never_become_a_local_measurement() {
+        let report = json!({"localColumns":76, "columns":99, "rows":32,
+            "presence":true, "visible":true, "pageVisible":true, "paneVisible":true});
+        let read = |value: &Value| Viewport::read(&value.to_string(), Instant::now());
+        assert_eq!(read(&report).unwrap().columns, 76);
+        for key in ["visible", "pageVisible", "paneVisible", "presence"] {
+            let mut hidden = report.clone();
+            hidden[key] = json!(false);
+            assert!(read(&hidden).is_none());
+        }
+        for invalid in [json!(0), json!(100), json!(4097), json!(1.5), Value::Null] {
+            let mut bad = report.clone();
+            bad["localColumns"] = invalid;
+            assert!(read(&bad).is_none());
+        }
+        assert!(read(&json!({"columns":120,"rows":30})).is_none());
+    }
 
     #[test]
     fn terminal_identity_is_scoped_to_the_authenticated_account() {

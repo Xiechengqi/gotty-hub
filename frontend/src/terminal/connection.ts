@@ -11,6 +11,10 @@ export class HubConnection implements Connection {
   private opened=false; private stopped=false;
   private started=false; private delivered=false;
   private initialized=false;
+  private widthController = false;
+  private peerColumns = 0;
+  private localColumns = 0;
+  onWidthChange = () => {};
   private failure?: Failure;
   private abort=new AbortController();
   private diagnosticAbort?: AbortController;
@@ -70,7 +74,11 @@ export class HubConnection implements Connection {
       }
       if (text.startsWith('{')) {
         try {
-          const result = JSON.parse(text).control_result;
+          const {control_result: result, peer_columns: columns} = JSON.parse(text);
+          if (Number.isInteger(columns) && columns >= 0 && columns <= 4096) {
+            this.updateWidth(this.widthController, columns);
+            return;
+          }
           const pending = this.pending.get(result?.id);
           if (pending) {clearTimeout(pending.timer); this.pending.delete(result.id); if (result.error) pending.reject(Error(result.error)); else pending.resolve(result.value);}
         } catch { /* Ignore malformed control replies. */ }
@@ -168,14 +176,34 @@ export class HubConnection implements Connection {
   }
   isOpen() {return !this.closed && this.readyState() <= 1;} readyState() {return this.closed ? 3 : this.ws?.readyState ?? 0;}
   onOpen(callback: () => void) {this.onopen = callback;} onReceive(callback: (data: string) => void) {this.onreceive = callback;} onClose(callback: (event: ConnectionCloseEvent) => void) {this.onclose = callback;}
+  setWidthController(enabled: boolean) {
+    this.updateWidth(enabled, this.peerColumns);
+  }
+  private requestedColumns() {
+    return this.widthController ? Math.max(this.localColumns, this.peerColumns) : this.localColumns;
+  }
+  private updateWidth(controller: boolean, peerColumns: number) {
+    const previous = this.requestedColumns();
+    this.widthController = controller;
+    this.peerColumns = peerColumns;
+    if (this.localColumns && this.requestedColumns() !== previous && this.visible() && !document.hidden) this.onWidthChange();
+  }
   send(data: string) {
     if (this.closed || !this.ws || this.ws.readyState !== 1) return false;
     if (data.startsWith('{')) {const init = JSON.parse(data); this.ws.send(JSON.stringify({ticket: this.ticket, epoch: init.Epoch ?? '', offset: init.LastOffset ?? 0, client_key: init.ClientKey ?? '', replay_version: init.ReplayVersion ?? 0, sequence: init.LastSequence ?? 0})); this.initialized=true; this.reportView(); return true;}
     if (!this.initialized) return false;
     if (!this.writable && !['2', '4'].includes(data[0])) return false;
-    if (data[0] === '3' && !this.visible()) {
+    if (data[0] === '3') {
       const size = JSON.parse(data.slice(1));
-      this.ws.send('3' + JSON.stringify({...size, visible: false, paneVisible: false, takeControl: false})); return true;
+      if (!this.visible()) Object.assign(size, {visible: false, paneVisible: false, takeControl: false});
+      this.localColumns = size.visible ? size.columns : 0;
+      if (this.localColumns) {
+        // Hub aggregates real capacities. Only the adaptive controller
+        // requests the wider PTY, keeping the other candidates' sizes intact.
+        size.localColumns = this.localColumns;
+        size.columns = this.requestedColumns();
+      }
+      this.ws.send('3' + JSON.stringify(size)); return true;
     }
     this.ws.send(data);
     return true;

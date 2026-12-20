@@ -179,10 +179,13 @@ module.exports = async function viewportRegression({page, context, browser, hub,
 
     keyboardContext=await browser.newContext({viewport:{width:390,height:844},isMobile:true,hasTouch:true});
     await keyboardContext.addCookies(await context.cookies());await keyboardContext.addInitScript(installInspection);
-    await keyboardContext.addInitScript(()=>{
+    // This fixture simulates the system keyboard and its shortcut strip.
+    // The default builtin overlay has a separate virtual-keyboard suite.
+    await keyboardContext.addInitScript(account=>{
+      localStorage.setItem('gotty-hub:interaction:'+encodeURIComponent(account), JSON.stringify({schemaVersion:1,keyboard:{mode:'system'}}));
       const vv=Object.assign(new EventTarget(),{height:844,width:390,offsetTop:0,offsetLeft:0,scale:1});
       Object.defineProperty(window,'visualViewport',{value:vv});window.viewportProbe=vv;
-    });
+    },(await api('/me')).id);
     const keyboard=await keyboardContext.newPage();keyboard.on('pageerror',e=>errors.push(e.stack));
     await keyboard.goto(hub,{waitUntil:'domcontentloaded'});await ready(keyboard);
     await keyboard.locator(host+' .xterm-helper-textarea').focus();

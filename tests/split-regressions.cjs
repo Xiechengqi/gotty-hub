@@ -185,12 +185,15 @@ module.exports = async ({page, context, browser, hub, ids, devices, api, wait, s
   assert.equal(await phone.locator('.terminal-slot:not([hidden])').count(),1);
   const phoneTab = id => phoneTabs.filter({has:phone.locator('[aria-controls="terminal-pane-'+id+'"]')}).locator('.tab-trigger');
   const phoneStart = await phoneOrder(phone);
-  const phoneSource = await phoneTab(l).boundingBox(), phoneTarget = await phoneTab(phoneStart[0]).boundingBox();
+  // The phone strip scrolls. Drag between visible tabs instead of pressing
+  // the last tab beyond the right edge of the viewport.
+  await phoneTab(phoneStart[0]).scrollIntoViewIfNeeded();
+  const phoneSource = await phoneTab(phoneStart[3]).boundingBox(), phoneTarget = await phoneTab(phoneStart[0]).boundingBox();
   await phone.mouse.move(phoneSource.x+phoneSource.width/2,phoneSource.y+phoneSource.height/2);
   await phone.mouse.down();
   await phone.mouse.move(phoneTarget.x+phoneTarget.width/2,phoneTarget.y+phoneTarget.height/2,{steps:8});
   await phone.mouse.up();
-  await wait(async()=>(await phoneOrder(phone))[0]===l,'local phone reorder');
+  await wait(async()=>(await phoneOrder(phone))[0]===phoneStart[3],'local phone reorder');
   const savedPhoneOrder = await phoneOrder(phone);
   await phoneTab(c).tap();
   await phoneTab(c).press('Shift+F10');
@@ -352,6 +355,8 @@ module.exports = async ({page, context, browser, hub, ids, devices, api, wait, s
   await open(first);
   await menu.getByRole('button',{name:'终端操作 · '+names[c],exact:true}).click();
   assert(await menu.getByRole('button',{name:'刷新',exact:true}).isVisible());
+  // The trigger was unmounted when the member actions replaced the list.
+  await menu.getByRole('button',{name:'分屏成员',exact:true}).focus();
   await dismiss();
   await menuAction(first,'解散分屏');
   await saved(units=>!units.some(unit=>unit.id===first));

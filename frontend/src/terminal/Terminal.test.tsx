@@ -195,6 +195,47 @@ it('waits for visible measurements and retains the last measured size on interna
  expect(state.terminals).toHaveLength(1);expect(sockets).toHaveLength(1);
 });
 
+it('shares the widest visible capacity through the adaptive controller without feeding the PTY grid back',async()=>{
+ vi.spyOn(HTMLElement.prototype,'clientWidth','get').mockReturnValue(640);
+ vi.spyOn(HTMLElement.prototype,'clientHeight','get').mockReturnValue(530);
+ state.geometry={cols:76,rows:32};
+ const render=(visible:boolean)=>root.render(<RealTerminal id="split" writable visible={visible} locale="zh-CN"/>);
+ await act(async()=>render(true));
+ const socket=sockets[0];
+ const receive=(prefix:string,payload:object)=>act(async()=>socket.onmessage({data:prefix+JSON.stringify(payload)}));
+ const widths=()=>socket.send.mock.calls.filter(([data])=>data.startsWith('3')).map(([data])=>JSON.parse(data.slice(1)));
+ const geometry=(policy:string,leaderClientId:string,activeCols=76)=>receive('8',{activeCols,activeRows:32,leaderClientId,policy});
+ const peer=(columns:number)=>receive('',{peer_columns:columns});
+ await act(async()=>{socket.readyState=1;socket.onopen();});
+ await receive('4',{'client-id':'desktop'});
+ const initial=widths().length;
+ await peer(99);
+ for(const policy of ['fixed','median','leader']) await geometry(policy,'desktop');
+ await geometry('adaptive','phone');
+ expect(widths()).toHaveLength(initial);
+ await geometry('adaptive','desktop');
+ expect(widths().at(-1)).toMatchObject({localColumns:76,columns:99,rows:32,takeControl:false});
+ expect(state.terminals[0].cols).toBe(76);
+ await geometry('adaptive','desktop',99);
+ expect(state.terminals[0].cols).toBe(99);
+ await peer(99);
+ await peer(4097);
+ expect(widths()).toHaveLength(initial+1);
+ await peer(60);
+ expect(widths().at(-1)).toMatchObject({localColumns:76,columns:76,rows:32});
+ await peer(0);
+ expect(widths()).toHaveLength(initial+2);
+ await peer(120);
+ await geometry('adaptive','phone',120);
+ expect(widths().at(-1)).toMatchObject({localColumns:76,columns:76});
+ await act(async()=>render(false));
+ const hidden=widths().length;
+ await geometry('adaptive','desktop',120);
+ await peer(130);
+ expect(widths()).toHaveLength(hidden);
+ expect(widths().at(-1)).toMatchObject({visible:false,paneVisible:false});
+});
+
 it('captures paste into the shared sender, renders a page portal and clears it on permission loss',async()=>{
  const render=(writable:boolean)=>root.render(<><RealTerminal id="paste-one" instanceName="实例 One" writable={writable} visible locale="zh-CN"/><PasteProgress locale="zh-CN"/></>);
  await act(async()=>render(true));

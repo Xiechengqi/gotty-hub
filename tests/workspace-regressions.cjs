@@ -130,7 +130,9 @@ function installInspection() {
     order:ids, active:ids[0], groups:[{left:ids[10],right:ids[11],focused:'right',ratio:.7}]};
   await api('/me/preferences', preferences, 'PUT');
   const launchOptions = {headless: true, ...(process.env.CHROMIUM_EXECUTABLE ? {executablePath: process.env.CHROMIUM_EXECUTABLE} : {}), env:{...process.env,...(process.env.CHROMIUM_LIBRARY_PATH?{LD_LIBRARY_PATH:process.env.CHROMIUM_LIBRARY_PATH}:{}),...(process.env.CHROMIUM_FONTCONFIG?{FONTCONFIG_FILE:process.env.CHROMIUM_FONTCONFIG}:{})}, args: ['--no-sandbox', '--disable-dev-shm-usage', '--enable-unsafe-swiftshader']};
-  browser = await chromium.launch(launchOptions);
+  // Exercise real scrollbar dragging as well as touch panning in headless Chrome.
+  browser = await chromium.launch(process.env.WORKSPACE_SUITE === 'mobile-width'
+    ? {...launchOptions, ignoreDefaultArgs:['--hide-scrollbars']} : launchOptions);
   const context = await browser.newContext({viewport: {width: 1280, height: 800}});
   await context.addCookies([{name: 'hub_session', value: cookie.split('=')[1], url: hub}]);
   await context.addInitScript(installInspection);

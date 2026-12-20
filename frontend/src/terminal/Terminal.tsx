@@ -32,7 +32,6 @@ import {ShareManager, type Control} from './ShareManager';
 import {HubConnection} from './connection';
 import type {TerminalAdmission} from './admission';
 import {MobileKeys} from './MobileKeys';
-import {mobileSplitFit} from './mobileSplitFit';
 import type {TerminalKeyboardTarget} from './virtual-keyboard/keyboard-controller';
 import type {MobileKeyboardMode} from '../workspace/interactionSettings';
 import '@xterm/xterm/css/xterm.css';
@@ -40,16 +39,15 @@ import '@xterm/xterm/css/xterm.css';
 type Controller = {refresh: () => void; term: Xterm; viewport: ViewportFollow; measure: () => void; send: (data: string) => void; view: () => void; control: Control; upload: (file: File, signal: AbortSignal, progress: (value: UploadProgress) => void) => Promise<boolean>};
 type UploadState = UploadProgress & {file: File; status: 'uploading' | 'success' | 'sent' | 'error'; error?: string};
 export type TerminalActions = {refresh: () => void; restart: () => void; restartAvailable: boolean; canRestart: boolean};
-type Props = {onActions?: (id: string, actions: TerminalActions | undefined) => void; id: string; writable: boolean; visible: boolean; compactSplit?: boolean; focused?: boolean; admission?: TerminalAdmission; locale: string; asr?: boolean; files?: boolean; owner?: boolean; controls?: boolean; settings?: TerminalSettings | null; instanceName?: string; onAppearance?: (value: Appearance) => void; focusRequest?: number; onFocusHandled?: (id: string, request: number) => void;
+type Props = {onActions?: (id: string, actions: TerminalActions | undefined) => void; id: string; writable: boolean; visible: boolean; focused?: boolean; admission?: TerminalAdmission; locale: string; asr?: boolean; files?: boolean; owner?: boolean; controls?: boolean; settings?: TerminalSettings | null; instanceName?: string; onAppearance?: (value: Appearance) => void; focusRequest?: number; onFocusHandled?: (id: string, request: number) => void;
   mobileKeyboardMode?: MobileKeyboardMode; keyboardOpen?: boolean; onToggleKeyboard?: () => void; onSwitchKeyboardMode?: (mode: MobileKeyboardMode) => void; onKeyboardTarget?: (id: string, target: TerminalKeyboardTarget | undefined) => void};
 
-export function RealTerminal({id, writable, visible, compactSplit = false, focused, admission, locale, asr = false, files = false, owner = false, controls = false, settings, instanceName, onAppearance, focusRequest = 0, onFocusHandled, onActions, mobileKeyboardMode = 'system', keyboardOpen = false, onToggleKeyboard, onSwitchKeyboardMode, onKeyboardTarget}: Props) {
+export function RealTerminal({id, writable, visible, focused, admission, locale, asr = false, files = false, owner = false, controls = false, settings, instanceName, onAppearance, focusRequest = 0, onFocusHandled, onActions, mobileKeyboardMode = 'system', keyboardOpen = false, onToggleKeyboard, onSwitchKeyboardMode, onKeyboardTarget}: Props) {
   const host = useRef<HTMLDivElement>(null);
+  const pan = useRef<{pointerId: number; x: number; left: number}>(undefined);
   const view = useRef(visible); view.current = visible;
-  const compact = useRef(compactSplit); compact.current = compactSplit;
   const selected = useRef(focused); selected.current = focused;
   const controller = useRef<Controller>(undefined);
-  useEffect(() => {controller.current?.measure();}, [compactSplit]);
   const [terminal,setTerminal]=useState<Xterm>();
   const inputTransform=useRef<((data:string)=>string)|null>(null);
   const setInputTransform=useCallback((value:((data:string)=>string)|null)=>{inputTransform.current=value;},[]);
@@ -89,6 +87,11 @@ export function RealTerminal({id, writable, visible, compactSplit = false, focus
   const [restartError, setRestartError] = useState('');
   const restartPending = useRef(false);
   const zh = locale === 'zh-CN';
+  const panHint = terminalState && localSize && terminalState.activeCols > localSize.columns
+    ? touchCapable
+      ? (zh ? '左右滑动查看整行' : 'Swipe horizontally to see the full line')
+      : (zh ? '按住 Shift 并用鼠标左键左右拖动查看整行' : 'Hold Shift and drag horizontally to see the full line')
+    : '';
   const nameRef = useRef(instanceName || id); nameRef.current = instanceName || id;
   const named = (label: string) => label + ' · ' + (instanceName || id);
   const control = useCallback<Control>((action, payload = {}) => controller.current?.control(action, payload) ?? Promise.reject(Error('Terminal is disconnected')), []);
@@ -145,7 +148,6 @@ export function RealTerminal({id, writable, visible, compactSplit = false, focus
     const parsed = term.onWriteParsed(presentation.outputParsed);
     setTerminal(term);
     const element = host.current;
-    const splitFit = mobileSplitFit(term, fit, element);
     const media = writable ? new MediaController({
       terminal: term, container: element, send: json => mediaSender(json),
       notify: (msg, timeout) => showMessage(msg, timeout),
@@ -173,7 +175,7 @@ export function RealTerminal({id, writable, visible, compactSplit = false, focus
     });
     let resize: (cols: number, rows: number) => void = () => {};
     let requestedSize: {cols: number; rows: number} | undefined;
-    let serverSize: {cols: number; rows: number; desktop: boolean} | undefined;
+    let serverSize: {cols: number; rows: number} | undefined;
     let bufferSize = 1024;
     let uploadAcknowledged = false;
     const filesAllowed = files;
@@ -189,7 +191,7 @@ export function RealTerminal({id, writable, visible, compactSplit = false, focus
     };
     const readSize = () => {
       if (disposed || document.hidden || !view.current || !host.current?.clientWidth || !host.current?.clientHeight) return requestedSize;
-      const size = splitFit.measure(compact.current && !!serverSize?.desktop);
+      const size = fit.proposeDimensions();
       if (!size || !Number.isInteger(size.cols) || size.cols <= 0 || !Number.isInteger(size.rows) || size.rows <= 0) return requestedSize;
       presentation.measured(size.cols, size.rows);
       return size;
@@ -252,17 +254,15 @@ export function RealTerminal({id, writable, visible, compactSplit = false, focus
         altIsMeta = value['alt-is-meta'] === true; applyAppearance(term, measure);
       },
       updateConnectionCount: value => setCount(value), updateTerminalState: value => {
+        if (!replaying) connection?.setWidthController(value.policy === 'adaptive' && !!value.leaderClientId
+          && value.leaderClientId === preferences.current['client-id']);
         setTerminalState(value);
         element.dataset.terminalGeometry = JSON.stringify({columns: value.activeCols, rows: value.activeRows, policy: value.policy,
           source: value.leaderDevice, pageVisible: value.leaderPageVisible, paneVisible: value.leaderPaneVisible, retained: value.leaderRetained});
         const {activeCols: cols, activeRows: rows} = value;
         if (Number.isInteger(cols) && cols > 0 && cols <= 4096 && Number.isInteger(rows) && rows > 0 && rows <= 4096) {
-          const desktop = value.leaderDevice === 'desktop';
-          const refit = serverSize?.desktop !== desktop || term.cols !== cols;
-          serverSize = {cols, rows, desktop};
-          if (term.cols !== cols) splitFit.reset();
+          serverSize = {cols, rows};
           if (term.cols !== cols || term.rows !== rows) viewport.changeLayout(() => term.resize(cols, rows));
-          if (compact.current && refit) readSize();
         }
         presentation.geometry(value);
       },
@@ -278,6 +278,7 @@ export function RealTerminal({id, writable, visible, compactSplit = false, focus
         priority: () => view.current ? selected.current ? 2 : 1 : 0,
         waiting: waiting => showMessage(waiting ? 'Waiting to connect…' : '', 0),
       });
+      connection.onWidthChange = () => wt.reportVisibility();
       return connection;
     }}, '', '', 'hub:' + id);
     wt.onConnect = () => {if (!disposed) setConnected(true);}; wt.onDisconnect = () => {if (!disposed) {setConnected(false); setCount(0);}};
@@ -452,10 +453,30 @@ export function RealTerminal({id, writable, visible, compactSplit = false, focus
     onDragOver={event => {if (writable && files && connected && event.dataTransfer.types.includes('Files')) {event.preventDefault(); setDragging(true);}}}
     onDragLeave={event => {if (!event.currentTarget.contains(event.relatedTarget as Node)) setDragging(false);}}
     onDrop={event => {setDragging(false); if (writable && files && connected) {event.preventDefault(); const file = event.dataTransfer.files[0]; if (file) void startUpload(file);}}}>
-    <div ref={host} className="xterm-host" dir="ltr"/>
+    <div ref={host} className="xterm-host" dir="ltr"
+      onPointerDownCapture={event => {
+        // Leave ordinary selection, application mouse events and touch
+        // scrolling to xterm and the browser.
+        const el = event.currentTarget;
+        if (event.pointerType !== 'mouse' || event.button !== 0 || !event.shiftKey || event.altKey || event.ctrlKey || event.metaKey
+          || el.scrollWidth <= el.clientWidth) return;
+        event.preventDefault();
+        el.setPointerCapture(event.pointerId);
+        el.dataset.panning = '';
+        pan.current = {pointerId: event.pointerId, x: event.clientX, left: el.scrollLeft};
+      }}
+      onPointerMove={event => {
+        const drag = pan.current;
+        if (drag?.pointerId === event.pointerId) event.currentTarget.scrollLeft = drag.left + drag.x - event.clientX;
+      }}
+      onLostPointerCapture={event => {
+        if (pan.current?.pointerId !== event.pointerId) return;
+        pan.current = undefined;
+        delete event.currentTarget.dataset.panning;
+      }}/>
     {fontStatus?.status === 'fallback' && <div className="terminal-font-notice"><FontStatus value={fontStatus} locale={locale}/></div>}
     <div className="terminal-toolbar" role="toolbar" aria-label={named(zh ? 'GoTTY 终端工具' : 'GoTTY terminal controls')}>
-      <ShareManager open={shareOpen} onOpenChange={setShareOpen} trigger={<Button className="terminal-control terminal-connections" variant="ghost" size="xs" leadingIcon={RiGroupLine} title={named(zh ? '连接数 / 分享管理' : 'Connections / Share manager') + '\n' + describeGeometry(terminalState, localSize, locale)} aria-label={named(`${zh ? '连接数' : 'Connections'}: ${count}`)} disabled={!owner || !controls || !connected}>{count}</Button>} control={control} enabled={config.share_enabled === true} locale={locale}/>
+      <ShareManager open={shareOpen} onOpenChange={setShareOpen} trigger={<Button className="terminal-control terminal-connections" variant="ghost" size="xs" leadingIcon={RiGroupLine} title={[named(zh ? '连接数 / 分享管理' : 'Connections / Share manager'), describeGeometry(terminalState, localSize, locale), panHint].filter(Boolean).join('\n')} aria-label={named(`${zh ? '连接数' : 'Connections'}: ${count}`)} disabled={!owner || !controls || !connected}>{count}</Button>} control={control} enabled={config.share_enabled === true} locale={locale}/>
       {writable && <Button className="terminal-control terminal-clear-control" variant="ghost" size="xs" iconOnly leadingIcon={RiDeleteBinLine} title={named(zh ? '清理历史' : 'Clear history')} aria-label={named(zh ? '清理历史' : 'Clear history')} disabled={!connected} onClick={() => {controller.current?.send('clear\n'); controller.current?.term.clear(); controller.current?.term.focus();}}/>}
       {writable && files && connected && fileBrowser && <Button className="terminal-control terminal-browse-control" variant="ghost" size="xs" iconOnly leadingIcon={RiFolderOpenLine}
         title={named(zh ? '浏览文件' : 'Browse files')} aria-label={named(zh ? '浏览文件' : 'Browse files')} aria-haspopup="dialog"
