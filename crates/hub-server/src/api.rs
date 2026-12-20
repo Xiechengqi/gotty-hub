@@ -443,23 +443,65 @@ pub async fn register_instance(
 ) -> Result<Json<Value>> {
     limit(&app, "device-register-global".into(), 100).await?;
     let name = username(field(&v, "username")?)?;
-    let user_id: Option<String> = sqlx::query_scalar("SELECT id FROM users WHERE username=?")
-        .bind(&name)
-        .fetch_optional(&app.db)
-        .await?;
-    let user_id = user_id.ok_or(Error(axum::http::StatusCode::NOT_FOUND, "user_not_found"))?;
     let request_id = field(&v, "request_id")?;
     let claim = field(&v, "claim")?;
     let title = field(&v, "name")?.trim();
     if !secret(request_id) || !secret(claim) || !valid_instance_name(title) {
         return Err(bad());
     }
+    // Only displace the exact offline record observed before taking the writer.
+    // Concurrent registrants cannot silently displace each other's new identity.
+    let owner = sqlx::query(
+        "SELECT u.id, i.id AS existing FROM users u LEFT JOIN instances i
+         ON i.owner_id=u.id AND i.name=? COLLATE NOCASE WHERE u.username=?",
+    )
+    .bind(title)
+    .bind(&name)
+    .fetch_optional(&app.db)
+    .await?
+    .ok_or(Error(axum::http::StatusCode::NOT_FOUND, "user_not_found"))?;
+    let user_id: String = owner.get("id");
+    let existing: Option<String> = owner.get("existing");
+    let mut displaced = None;
+    // Use the same lock order as credential rotation (devices, then SQLite).
+    // Hold the lock through commit so a reconnect cannot race the name change.
+    let devices = if existing.is_some() {
+        Some(app.devices.lock().await)
+    } else {
+        None
+    };
     let instance = token();
     let mut tx = app.db.begin().await?;
     // Acquire the SQLite writer before reading the idempotency record.
     let inserted=sqlx::query("INSERT INTO registrations(id,user_id,claim,instance_id) VALUES(?,?,?,?) ON CONFLICT(id) DO NOTHING")
         .bind(request_id).bind(&user_id).bind(hash(claim)).bind(&instance).execute(&mut *tx).await?.rows_affected()==1;
     let instance = if inserted {
+        if let (Some(id), Some(online)) = (existing, &devices) {
+            if online.contains_key(&id) {
+                return Err(Error(
+                    axum::http::StatusCode::CONFLICT,
+                    "instance_name_exists",
+                ));
+            }
+            // The public endpoint may reuse the label only. Leave the original
+            // credentials, grants and workspace attached to their original ID.
+            let suffix = format!(" [{}]", &instance[..12]);
+            let changed = sqlx::query(
+                "UPDATE instances SET name=substr(name,1,80-length(?1)) || ?1
+                 WHERE id=?2 AND owner_id=?3 AND name=?4 COLLATE NOCASE",
+            )
+            .bind(suffix)
+            .bind(&id)
+            .bind(&user_id)
+            .bind(title)
+            .execute(&mut *tx)
+            .await
+            .map_err(instance_name_error)?
+            .rows_affected();
+            if changed == 1 {
+                displaced = Some(id);
+            }
+        }
         let device = hash(&format!("credential:{claim}:{instance}"));
         sqlx::query("INSERT INTO instances(id,name,owner_id,device) VALUES(?,?,?,?)")
             .bind(&instance)
@@ -500,6 +542,10 @@ pub async fn register_instance(
         instance
     };
     tx.commit().await?;
+    drop(devices);
+    if let Some(id) = displaced {
+        audit(&app, &name, "offline_instance_renamed", &id).await;
+    }
     if inserted {
         audit(&app, &name, "device_registered", &instance).await;
     } else {
@@ -1321,7 +1367,7 @@ mod tests {
     async fn duplicate_names_are_atomic_scoped_to_owner_and_allow_idempotent_retries() {
         let app = app().await;
         user(&app, "owner").await;
-        user(&app, "other").await;
+        let other = user(&app, "other").await;
         let payload = |username: &str, name: &str| json!({"username":username,"name":name,"request_id":token(),"claim":token()});
         let (a, b) = tokio::join!(
             register_instance(State(app.clone()), Json(payload("owner", "production"))),
@@ -1332,6 +1378,28 @@ mod tests {
             a.err().or_else(|| b.err()).unwrap().1,
             "instance_name_exists"
         );
+        let old: String = sqlx::query_scalar("SELECT id FROM instances")
+            .fetch_one(&app.db)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO grants(instance,user_id,role) VALUES(?,?,'observer')")
+            .bind(&old)
+            .bind(&other)
+            .execute(&app.db)
+            .await
+            .unwrap();
+        let (tx, _rx) = tokio::sync::mpsc::channel(1);
+        app.devices.lock().await.insert(
+            old.clone(),
+            gateway::Device {
+                tx,
+                streams: Default::default(),
+                generation: token(),
+                color: "gray".into(),
+                revision: 0,
+                capabilities: json!({}),
+            },
+        );
         assert_eq!(
             register_instance(State(app.clone()), Json(payload("owner", " Production ")))
                 .await
@@ -1339,6 +1407,34 @@ mod tests {
                 .1,
             "instance_name_exists"
         );
+        app.devices.lock().await.remove(&old);
+        let request = payload("owner", " Production ");
+        let new = register_instance(State(app.clone()), Json(request.clone()))
+            .await
+            .unwrap()
+            .0;
+        assert_ne!(new["instance_id"], old);
+        let retry = register_instance(State(app.clone()), Json(request))
+            .await
+            .unwrap()
+            .0;
+        assert_eq!(new, retry);
+        let prior_name: String = sqlx::query_scalar("SELECT name FROM instances WHERE id=?")
+            .bind(&old)
+            .fetch_one(&app.db)
+            .await
+            .unwrap();
+        assert!(prior_name.starts_with("production ["));
+        let current: String =
+            sqlx::query_scalar("SELECT id FROM instances WHERE name='Production'")
+                .fetch_one(&app.db)
+                .await
+                .unwrap();
+        assert_eq!(new["instance_id"], current);
+        let visible = instance_list(&app, &other).await.unwrap();
+        assert_eq!(visible.as_array().unwrap().len(), 1);
+        assert_eq!(visible[0]["id"], old);
+        assert_eq!(visible[0]["role"], "observer");
         assert!(
             register_instance(State(app.clone()), Json(payload("other", "production")))
                 .await
@@ -1348,7 +1444,7 @@ mod tests {
             .fetch_one(&app.db)
             .await
             .unwrap();
-        assert_eq!(count, 2);
+        assert_eq!(count, 3);
     }
     #[tokio::test]
     async fn device_rename_requires_its_own_secret_and_rejects_name_collisions() {

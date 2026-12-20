@@ -88,21 +88,20 @@ For remote access, replace `localhost` with the server's IP address or a domain 
 
 ## Connect GoTTY
 
-Install a current version of [GoTTY](https://github.com/Xiechengqi/gotty) on the device you want to connect, then start an interactive terminal:
+Pass `--hub-url` to register on startup. The username defaults to `admin` and the display name defaults to the actual GoTTY listening port. The first example registers `2222` under `admin`. The second sets both fields explicitly.
 
 ```bash
-gotty --permit-write bash
+gotty -w -p 2222 --hub-url https://hub.example.com bash
+gotty -w -p 2222 --hub-url https://hub.example.com --hub-user alice --hub-name dev bash
 ```
 
-After registering an account on Hub, open the GoTTY page and choose the Hub button in the upper-right toolbar. Fill in the panel beside the button:
+Alternatively, start `gotty -w bash` and open the Hub panel at the top right. Only the Hub root URL is required. You can edit the prefilled username and display name. The account must exist. Registration requires no Hub password, so verify the target account before sharing a writable terminal.
 
-| Field | Description |
-| --- | --- |
-| Hub address | The Hub root URL reachable from the GoTTY device, such as `https://hub.example.com` |
-| Username | An existing Hub username, such as `alice` |
-| Display name in Hub | Optional, such as `dev-workspace`; generated automatically when left blank |
+Within one account, Hub trims surrounding whitespace and ignores ASCII case. An online instance blocks duplicate registrations. An updated Hub lets a newly registered device reuse an offline name such as `2222`. The previous device keeps its own ID, credentials and grants and reconnects under a name such as `2222 [random suffix]`. Manual renames still require a unique name.
 
-Connecting requires only the Hub address and username, with no Hub password or verification code. An unknown username produces a prompt to register on Hub first. Instance names must be unique per user after trimming whitespace and ignoring ASCII letter case; duplicate names are rejected with a message.
+**Deployment and upgrades**
+
+On the GoTTY device, set `GOTTY_HUB_URL`, `GOTTY_HUB_USER` and `GOTTY_HUB_NAME`, or use `hub_url`, `hub_user` and `hub_name` in the GoTTY config file. Only the URL is required. With a URL configured, GoTTY reconnects on startup even after a manual disconnect. Upgrade GoTTY for the startup flags and Hub for offline name reuse. To recover a device with its existing grants, reuse its original binding file.
 
 A green message confirms success and the fields become read-only. Use Edit to change the configuration, Reconnect to reuse the instance identity, or Disconnect to stop the connection while keeping the settings. Hub support is enabled in GoTTY by default, with both HTTP and HTTPS accepted. Use `--hub-disabled` to disable it, or `--hub-allow-http=false` to require HTTPS.
 

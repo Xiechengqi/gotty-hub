@@ -24,11 +24,21 @@ API 基路径 `/api/v1`，JSON 请求和响应；错误统一 `{ "error": "inval
 
 所有者通过 `GET /instances/{id}/grants` 读取授权，`PUT` 同路径 `{username,role:"operator"|"observer"}` 更新，`DELETE /instances/{id}/grants/{username}` 撤销。所有者不能移除自己；授权变更增加版本，使旧票据/流失效。`DELETE /instances/{id}/binding` 解绑；`POST /instances/{id}/credentials/rotate` 在线两阶段轮换。
 
-`POST /instances/register`：`{username,name,request_id,claim}` → `{instance_id,credential,protocol:1}`。公开且限流的设备注册接口，必须提供已存在用户名，否则404 `user_not_found`，不隐式创建用户。实例名可由用户指定，留空由GoTTY自动生成；同一owner下名称去除首尾空白、ASCII大小写不敏感，重名返回409 `instance_name_exists`，最多80个Unicode字符且不能含控制字符。request_id/claim由本机生成并在请求前私有落盘，均为256位随机hex，用户无需输入或验证。
+### 设备注册与本机接入
+
+GoTTY 本机管理接口与 Hub 注册接口的必填字段不同。首次接入时，可向 GoTTY 的 `POST /-/hub`（默认基路径）发送以下 JSON，请求需要主站管理权限及 `Content-Type: application/json`。
+
+```json
+{"URL":"https://hub.example.com"}
+```
+
+GoTTY 会填入 `admin` 和实际监听端口，再生成并保存注册所需的请求 ID 与 claim。直接调用 Hub 注册接口时仍须提供全部四个字段。
+
+`POST /instances/register` 接收 `{username,name,request_id,claim}` → `{instance_id,credential,protocol:1}`。公开且限流的设备注册接口，必须提供已存在用户名，否则404 `user_not_found`，不隐式创建用户。GoTTY 在发送请求前补全用户名（默认 `admin`）和实例名（默认实际监听端口）。同一 owner 下名称去除首尾空白、ASCII 大小写不敏感，最多 80 个 Unicode 字符且不能含控制字符。在线同名返回 409 `instance_name_exists`。离线同名时，在同一事务内为旧名称添加随机后缀，必要时截短原名，新实例获得独立 ID 和凭据。旧设备的授权与工作区仍关联原 ID。request_id/claim由本机生成并在请求前私有落盘，均为256位随机hex，用户无需输入或验证。
 
 事务原子创建实例、owner授权和幂等记录。相同请求ID、用户和claim恢复相同结果；不同持有秘密或用户拒绝。解绑或轮换后不可通过旧注册请求恢复凭据，返回409 `registration_expired`。Hub只保存claim与设备凭据摘要；GoTTY后端私有保存设备秘密，不返回页面。知道用户名可将新设备注册给该用户，不能登录用户或访问其已有实例。
 
-GoTTY本机 `GET -/hub` 返回地址、用户名、显示名、实例ID、连接状态和paused状态；`POST -/hub` 接收 `{URL,Username,Name?,Action?:"connect"|"reconnect"|"disconnect"}`，缺省为connect。disconnect仅需Action，保存暂停状态并关闭隧道；reconnect复用已有设备身份；相同Hub和用户名下编辑显示名更新原实例。改变目标失败保留原绑定，暂存的注册claim在私有.pending文件中支持幂等重试。主站使用既有GoTTY权限；无密码且启用Hub时允许主站管理，分享页面一律拒绝。错误 `{error,message}`，未知用户保留404与错误码，前端提供Hub注册链接。
+GoTTY本机 `GET -/hub` 返回地址、用户名、显示名、实例ID、连接状态和paused状态；`POST -/hub` 接收 `{URL,Username?,Name?,Action?:"connect"|"reconnect"|"disconnect"}`，缺省为connect。disconnect仅需Action，保存暂停状态并关闭隧道；reconnect复用已有设备身份；相同Hub和用户名下编辑显示名更新原实例。改变目标失败保留原绑定，暂存的注册claim在私有.pending文件中支持幂等重试。主站使用既有GoTTY权限；无密码且启用Hub时允许主站管理，分享页面一律拒绝。错误 `{error,message}`，未知用户保留404与错误码，前端提供Hub注册链接。
 
 ## 浏览器 WS
 
@@ -57,7 +67,7 @@ Hub 页面先等待旧连接的终端解析队列排空，再请求 ticket，收
 
 ## 设备 WS
 
-`/connector/v1/connect` 用 Authorization Bearer 设备凭据和 `X-Instance-ID` 实例身份请求头鉴权。首帧 hello 协商 protocol=1，Hub 返回 hello_ack 及 generation。帧 `{kind,stream?,data}`；种类、限额、时序、替换与轮换参见 [架构决策](ARCHITECTURE_DECISIONS.md)。data 帧的 JSON data 是 WebTTY 原始字符串，避免重新解释终端内容；ASR 二进制按 base64 包装。
+`/connector/v1/connect` 用 Authorization Bearer 设备凭据和 `X-Instance-ID` 实例身份请求头鉴权。首帧 hello 协商 protocol=1，Hub 在 hello_ack 中返回 generation 和当前显示名 name，便于旧设备重连时同步名字。帧 `{kind,stream?,data}`；种类、限额、时序、替换与轮换参见 [架构决策](ARCHITECTURE_DECISIONS.md)。data 帧的 JSON data 是 WebTTY 原始字符串，避免重新解释终端内容；ASR 二进制按 base64 包装。
 
 双方必须释放 close 对应流，未知流不能创建目标。64流/设备，128帧队列，1MiB/帧，10秒发送超时。浏览器与设备身份分离；不提供任意地址代理或本机管理 API 透传。
 

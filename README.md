@@ -88,21 +88,20 @@ http://localhost:8088
 
 ## 接入 GoTTY
 
-在需要接入的设备安装当前版本的 [GoTTY](https://github.com/Xiechengqi/gotty)，启动一个可交互终端：
+启动时指定 `--hub-url` 即可自动接入。用户名默认为 `admin`，显示名默认为 GoTTY 的实际监听端口。下面的第一条命令会在 `admin` 名下注册 `2222`，第二条命令指定账号和显示名。
 
 ```bash
-gotty --permit-write bash
+gotty -w -p 2222 --hub-url https://hub.example.com bash
+gotty -w -p 2222 --hub-url https://hub.example.com --hub-user alice --hub-name dev bash
 ```
 
-在 Hub 网页注册账号后，打开 GoTTY 页面，点击右上角“接入 Hub”，在按钮旁展开的面板中填写：
+也可启动 `gotty -w bash` 后点击右上角“接入 Hub”。只需填写 Hub 根地址，可修改预填的用户名和显示名。用户名必须已存在，设备注册无需提供 Hub 密码。请确认目标账号可信，尤其是在允许写入的终端上。
 
-| 字段 | 说明 |
-| --- | --- |
-| Hub 地址 | GoTTY 设备可访问的 Hub 根地址，例如 `https://hub.example.com` |
-| 用户名 | 已在 Hub 注册的用户名，例如 `alice` |
-| Hub 中显示的名字 | 可选，例如 `dev-workspace`；留空自动生成 |
+同一账号下，名字去除首尾空白后按 ASCII 大小写不敏感匹配。在线同名会拒绝注册。新版 Hub 允许新设备复用离线实例的名字，例如新设备使用 `2222`，旧设备改为 `2222 [随机后缀]`。两台设备的身份、凭据和授权相互独立。旧设备重新连接后使用带后缀的名字。该规则仅适用于新注册，手动改名仍要求名字唯一。
 
-接入只需 Hub 地址和用户名，无需输入 Hub 密码或验证码。用户名不存在时会提示先到 Hub 注册。同一用户下的实例名去除首尾空白后，ASCII 字母不区分大小写，重名会拒绝接入并给出提示。
+**部署与升级**
+
+在运行 GoTTY 的设备上配置 `GOTTY_HUB_URL`、`GOTTY_HUB_USER` 和 `GOTTY_HUB_NAME`，或使用 GoTTY 配置文件中的 `hub_url`、`hub_user` 和 `hub_name`。仅地址必填。配置地址后，重启 GoTTY 会再次接入，即使之前手动断开。GoTTY 升级后可使用启动参数，Hub 升级后才支持离线同名复用。恢复原设备及授权时请使用原绑定文件，详见[设备接入与身份恢复](docs/OPERATIONS.md#设备接入与身份恢复)。
 
 成功后显示绿色提示，配置变为只读；可以通过“编辑”修改配置、“重新接入”复用身份，或“断开”停止连接并保留配置。GoTTY 的 Hub 功能默认开启，HTTP 和 HTTPS 均可使用；`--hub-disabled` 关闭 Hub 功能，`--hub-allow-http=false` 仅允许 HTTPS。
 

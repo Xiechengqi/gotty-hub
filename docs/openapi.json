@@ -871,7 +871,7 @@
     "/instances/register": {
       "post": {
         "operationId": "post_instances_register",
-        "description": "See API.md for body fields, authorization and response semantics.",
+        "description": "Register a new device. Offline names may be reused. The previous device keeps its identity under a suffixed name. See API.md.",
         "responses": {
           "200": {
             "description": "Success"
@@ -892,7 +892,7 @@
             "description": "User or resource not found"
           },
           "409": {
-            "description": "Username conflict, expired registration or active operation"
+            "description": "Active instance name conflict or expired registration"
           }
         },
         "requestBody": {
@@ -909,10 +909,13 @@
                 ],
                 "properties": {
                   "username": {
+                    "description": "Existing Hub account. GoTTY supplies admin when the user omits this field in its panel.",
                     "type": "string"
                   },
                   "name": {
+                    "description": "Display name. GoTTY supplies its listening port when omitted in its panel. Hub trims whitespace and compares names within an account ignoring ASCII case.",
                     "type": "string",
+                    "minLength": 1,
                     "maxLength": 80
                   },
                   "request_id": {

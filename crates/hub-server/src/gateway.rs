@@ -127,10 +127,16 @@ async fn device(app: App, id: String, mut socket: WebSocket) {
         audit(&app, "device", "device_connection_replaced", &id).await;
         tracing::warn!(instance = %id, "Device connection replaced; check shared identity files if unexpected");
     }
+    // An offline device may have been renamed while its connector was away.
+    let name: Option<String> = sqlx::query_scalar("SELECT name FROM instances WHERE id=?")
+        .bind(&id)
+        .fetch_optional(&app.db)
+        .await
+        .unwrap_or_default();
     let _ = tx.try_send(Frame::new(
         "hello_ack",
         "",
-        json!({"protocol":1,"generation":generation}),
+        json!({"protocol":1,"generation":generation,"name":name}),
     ));
     let (mut sink, mut source) = socket.split();
     let mut heartbeat = tokio::time::interval(Duration::from_secs(15));

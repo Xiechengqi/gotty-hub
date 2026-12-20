@@ -1,5 +1,7 @@
 # 用户名账号、固定 admin 与一步接入：实施结果及整体 Review
 
+> 本文保留 2026 年 11 月的接入设计记录。当前版本只需填写 Hub 地址，用户名默认 `admin`，显示名默认使用 GoTTY 监听端口。启动参数和离线同名规则见[接入 GoTTY](../README.md#接入-gotty)。
+
 日期：2026-11-09。范围：GoTTY Hub 与 GoTTY 两个仓库的本地实现、构建、真实联调及整体 review。实施基线为 Hub `8848bf5`、GoTTY `9ab9247`。当前 Hub 版本为 `0.2.0`，对应 [实施规划](USERNAME_AUTH_PLAN.md)。
 
 ## 交付结果
